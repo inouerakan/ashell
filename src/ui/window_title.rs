@@ -22,6 +22,10 @@ impl WindowTitleWidget {
         &self.label
     }
 
+    pub fn set_max_width_chars(&self, chars: i32) {
+        self.label.set_max_width_chars(chars);
+    }
+
     pub fn update(&self, title: &str) {
         if self.label.text().as_str() != title {
             self.label.set_text(title);

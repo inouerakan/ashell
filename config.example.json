@@ -1,0 +1,166 @@
+{
+  "theme": {
+    "font_family": "\"Inter\", \"Plus Jakarta Sans\", \"Noto Sans\", sans-serif",
+    "font_size": 13,
+    "bar_opacity": 1.0,
+    "panel_opacity": 1.0,
+    "panel_radius": 24,
+    "card_radius": 16,
+    "pill_radius": 9999,
+    "colors": {
+      "bg_surface": "#F9F5F8",
+      "bg_elevated": "#FFFFFF",
+      "bg_subtle": "#F2EEF1",
+      "bg_muted": "#E5E3E8",
+      "border_hairline": "rgba(28, 27, 31, 0.08)",
+      "border_strong": "rgba(28, 27, 31, 0.14)",
+      "ink_primary": "#1C1B1F",
+      "ink_secondary": "#6B6970",
+      "ink_muted": "#9D9BA2",
+      "accent_sky": "#B3D7E4",
+      "accent_sky_hover": "#A3CCDC",
+      "accent_sage": "#C2D6AE",
+      "accent_sage_hover": "#B3CA9C",
+      "accent_butter": "#E5DA8A",
+      "accent_butter_hover": "#DBD07A",
+      "accent_peach": "#F0BEA7",
+      "accent_coral": "#F2999B",
+      "accent_lavender": "#C5B8DE"
+    }
+  },
+  "bar": {
+    "position": "top",
+    "height": 36,
+    "padding_x": 10,
+    "margin_top": 0,
+    "margin_bottom": 0,
+    "margin_left": 0,
+    "margin_right": 0,
+    "floating_radius": 0,
+    "icon_size": 15,
+    "show_window_title": true,
+    "window_title_max_chars": 64,
+    "show_wallpaper_button": true,
+    "show_workspaces": true,
+    "show_tray": true,
+    "show_screenshot_button": true,
+    "show_clipboard_button": true,
+    "show_notifications_button": true,
+    "show_quick_settings": true,
+    "show_wifi_button": false,
+    "show_audio_icon": true,
+    "show_battery": true,
+    "show_battery_percent": true,
+    "battery_low_threshold": 20,
+    "show_bluetooth_button": false,
+    "show_power_button": false,
+    "show_clock": true
+  },
+  "clock": {
+    "time_format": "%H:%M",
+    "date_format": "%a, %d %b",
+    "show_date": true
+  },
+  "workspaces": {
+    "hide_empty": false,
+    "show_output_tooltip": false,
+    "show_names": true,
+    "scroll_to_switch": true
+  },
+  "wallpaper": {
+    "pictures_dir": null,
+    "exclude_folders": [],
+    "columns": 3,
+    "panel_width": 720,
+    "panel_max_height": 440,
+    "transition_type": "grow",
+    "transition_duration": 0.6,
+    "transition_fps": 60,
+    "restore_on_startup": true,
+    "close_on_select": false
+  },
+  "clipboard": {
+    "max_entries": 50,
+    "panel_width": 380,
+    "list_height": 340,
+    "close_on_select": true
+  },
+  "wifi": {
+    "panel_width": 360,
+    "list_height": 276,
+    "auto_rescan_on_open": false
+  },
+  "screenshot": {
+    "panel_width": 320,
+    "capture_delay_ms": 260
+  },
+  "control_center": {
+    "panel_width": 380,
+    "show_quick_tiles": true,
+    "show_volume_slider": true,
+    "show_mic_slider": true,
+    "show_brightness_slider": true,
+    "show_sink_switcher": true,
+    "show_source_switcher": true,
+    "show_battery_card": true,
+    "show_power_profiles": true,
+    "show_media_card": true,
+    "show_session_button": true
+  },
+  "bluetooth": {
+    "panel_width": 360,
+    "list_height": 256,
+    "auto_discover_on_open": true
+  },
+  "session": {
+    "panel_width": 320,
+    "lock_command": "hyprlock",
+    "suspend_command": "systemctl suspend",
+    "reboot_command": "systemctl reboot",
+    "shutdown_command": "systemctl poweroff",
+    "confirm_destructive": true,
+    "show_lock": true,
+    "show_suspend": true,
+    "show_logout": true,
+    "show_reboot": true,
+    "show_shutdown": true
+  },
+  "launcher": {
+    "panel_width": 520,
+    "max_results": 8,
+    "max_height": 420,
+    "show_descriptions": true,
+    "show_icons": true,
+    "placeholder": "Cari aplikasi..."
+  },
+  "notifications": {
+    "enabled": true,
+    "panel_width": 380,
+    "list_height": 340,
+    "toast_width": 340,
+    "toast_position": "top-right",
+    "toast_margin_x": 12,
+    "toast_margin_y": 10,
+    "default_timeout_ms": 5000,
+    "max_toasts": 3,
+    "dnd_on_startup": false
+  },
+  "tray": {
+    "enabled": true,
+    "icon_size": 15
+  },
+  "osd": {
+    "enabled": true,
+    "position": "bottom",
+    "width": 248,
+    "margin": 36,
+    "timeout_ms": 1500,
+    "volume_step": 5,
+    "brightness_step": 5
+  },
+  "animations": {
+    "enabled": true,
+    "reveal_duration_ms": 220
+  },
+  "custom_modules": []
+}

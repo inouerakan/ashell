@@ -15,26 +15,26 @@ use crate::wallpaper::{
     PickerCommand, PickerEvent, WallpaperEntry, WallpaperFolder, WallpaperState, WorkerHandle,
 };
 
-const REVEAL_DURATION_MS: u32 = 280;
+const REVEAL_DURATION_MS: u32 = 220;
 const STACK_FADE_MS: u32 = 180;
-const DEFAULT_BAR_HEIGHT: i32 = 36;
 const CARD_WIDTH: i32 = 720;
-const THUMB_WIDTH: i32 = 160;
-const THUMB_HEIGHT: i32 = 90;
+const THUMB_WIDTH: i32 = 208;
+const THUMB_HEIGHT: i32 = 117;
 
 struct GridPage {
     flow: gtk4::FlowBox,
-    tiles: HashMap<PathBuf, (gtk4::Picture, gtk4::Button)>,
+    tiles: HashMap<PathBuf, (gtk4::Picture, gtk4::Button, gtk4::Label)>,
 }
 
 impl GridPage {
     fn new() -> Self {
         let flow = gtk4::FlowBox::builder()
             .min_children_per_line(3)
-            .max_children_per_line(4)
+            .max_children_per_line(3)
             .column_spacing(10)
             .row_spacing(10)
             .homogeneous(true)
+            .hexpand(true)
             .selection_mode(gtk4::SelectionMode::None)
             .valign(gtk4::Align::Start)
             .css_classes(["wallpaper-grid"])
@@ -63,6 +63,7 @@ struct PickerInner {
     folder_box: gtk4::Box,
     folder_buttons: HashMap<PathBuf, gtk4::Button>,
     stack: gtk4::Stack,
+    scrolls: [gtk4::ScrolledWindow; 2],
     pages: [GridPage; 2],
     active_page: usize,
     empty_label: gtk4::Label,
@@ -70,8 +71,9 @@ struct PickerInner {
     state: WallpaperState,
     selected_folder: Option<PathBuf>,
     active_gen: u64,
+    close_on_select: bool,
     is_open: bool,
-    on_open_changed: Box<dyn Fn(bool)>,
+    on_open_changed: Rc<dyn Fn(bool)>,
 }
 
 #[derive(Clone)]
@@ -89,7 +91,7 @@ impl WallpaperPicker {
         let card = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .width_request(CARD_WIDTH)
-            .css_classes(["picker-card"])
+            .css_classes(["dropdown-card", "picker-card", "wallpaper-picker"])
             .build();
 
         let header = gtk4::Box::builder()
@@ -116,7 +118,7 @@ impl WallpaperPicker {
             .can_focus(false)
             .focus_on_click(false)
             .tooltip_text("Tutup (Esc)")
-            .css_classes(["picker-close"])
+            .css_classes(["icon-btn", "picker-close"])
             .build();
 
         header.append(&title);
@@ -158,7 +160,7 @@ impl WallpaperPicker {
             .hscrollbar_policy(gtk4::PolicyType::Never)
             .vscrollbar_policy(gtk4::PolicyType::Automatic)
             .propagate_natural_height(true)
-            .max_content_height(360)
+            .max_content_height(332)
             .css_classes(["picker-scroll"])
             .child(&page_a.flow)
             .build();
@@ -167,7 +169,7 @@ impl WallpaperPicker {
             .hscrollbar_policy(gtk4::PolicyType::Never)
             .vscrollbar_policy(gtk4::PolicyType::Automatic)
             .propagate_natural_height(true)
-            .max_content_height(360)
+            .max_content_height(332)
             .css_classes(["picker-scroll"])
             .child(&page_b.flow)
             .build();
@@ -234,7 +236,8 @@ impl WallpaperPicker {
             error_label,
             folder_box,
             folder_buttons: HashMap::new(),
-            stack,
+            stack: stack.clone(),
+            scrolls: [scroll_a, scroll_b],
             pages: [page_a, page_b],
             active_page: 0,
             empty_label,
@@ -242,23 +245,46 @@ impl WallpaperPicker {
             state: initial_state,
             selected_folder,
             active_gen: 0,
+            close_on_select: false,
             is_open: false,
-            on_open_changed: Box::new(on_open_changed),
+            on_open_changed: Rc::new(on_open_changed),
         }));
 
         let picker = Self { inner };
 
-        // Hide the overlay surface only after the SlideDown exit animation completes.
+        // Free the previous folder's widgets and decoded textures right after crossfade completes.
+        let inner_weak_stack = Rc::downgrade(&picker.inner);
+        stack.connect_transition_running_notify(move |st| {
+            if st.is_transition_running() {
+                return;
+            }
+            if let Some(inner) = inner_weak_stack.upgrade()
+                && let Ok(mut guard) = inner.try_borrow_mut()
+            {
+                let inactive = 1 - guard.active_page;
+                guard.pages[inactive].clear();
+            }
+        });
+
+        // Release all tile widgets/textures and hide the overlay after exit animation completes.
         let inner_weak = Rc::downgrade(&picker.inner);
         revealer.connect_child_revealed_notify(move |rev| {
             let Some(inner) = inner_weak.upgrade() else {
                 return;
             };
-            let guard = inner.borrow();
-            if !rev.is_child_revealed() && !guard.is_open {
-                guard.window.set_keyboard_mode(KeyboardMode::None);
-                guard.window.set_visible(false);
-            }
+            let window = {
+                let Ok(mut guard) = inner.try_borrow_mut() else {
+                    return;
+                };
+                if rev.is_child_revealed() || guard.is_open {
+                    return;
+                }
+                guard.pages[0].clear();
+                guard.pages[1].clear();
+                guard.window.clone()
+            };
+            window.set_keyboard_mode(KeyboardMode::None);
+            window.set_visible(false);
         });
 
         let picker_for_close = picker.clone();
@@ -297,38 +323,56 @@ impl WallpaperPicker {
         picker
     }
 
-    pub fn toggle(&self, bar_height: i32) {
-        if self.inner.borrow().is_open {
-            self.close();
-        } else {
-            self.open(bar_height);
+    pub fn apply_config(&self, config: &crate::config::Config) {
+        let (revealer, card, flows, scrolls) = {
+            let mut guard = self.inner.borrow_mut();
+            guard.close_on_select = config.wallpaper.close_on_select;
+            (
+                guard.revealer.clone(),
+                guard.card.clone(),
+                [guard.pages[0].flow.clone(), guard.pages[1].flow.clone()],
+                [guard.scrolls[0].clone(), guard.scrolls[1].clone()],
+            )
+        };
+        crate::ui::apply_overlay_layout(
+            &revealer,
+            &card,
+            config.bar.position,
+            config.wallpaper.panel_width,
+            config.animations.effective_reveal_ms(),
+        );
+        for flow in flows {
+            flow.set_min_children_per_line(config.wallpaper.columns);
+            flow.set_max_children_per_line(config.wallpaper.columns);
+        }
+        for scroll in scrolls {
+            scroll.set_max_content_height(config.wallpaper.panel_max_height);
         }
     }
 
-    pub fn open(&self, bar_height: i32) {
-        let top_offset = if bar_height > 0 {
-            bar_height
-        } else {
-            DEFAULT_BAR_HEIGHT
-        };
-
-        let revealer;
-        let card;
-        {
+    pub fn open(&self, _bar_height: i32) {
+        let (window, revealer, card, cmd_tx, on_open_changed) = {
             let mut inner = self.inner.borrow_mut();
             if inner.is_open {
                 return;
             }
             inner.is_open = true;
             inner.error_label.set_visible(false);
-            inner.revealer.set_margin_top(top_offset);
-            inner.window.set_keyboard_mode(KeyboardMode::OnDemand);
-            inner.window.set_visible(true);
-            (inner.on_open_changed)(true);
-            let _ = inner.worker.cmd_tx.send_blocking(PickerCommand::RefreshFolders);
-            revealer = inner.revealer.clone();
-            card = inner.card.clone();
-        }
+            (
+                inner.window.clone(),
+                inner.revealer.clone(),
+                inner.card.clone(),
+                inner.worker.cmd_tx.clone(),
+                std::rc::Rc::clone(&inner.on_open_changed),
+            )
+        };
+
+        // Exclusive zone = 0 already positions this overlay flush beneath the top bar.
+        revealer.set_margin_top(0);
+        window.set_keyboard_mode(KeyboardMode::OnDemand);
+        window.set_visible(true);
+        on_open_changed(true);
+        let _ = cmd_tx.send_blocking(PickerCommand::RefreshFolders);
 
         // Start reveal on the next idle frame so Wayland/GTK always plays the transition from frame 0.
         let inner_weak = Rc::downgrade(&self.inner);
@@ -344,21 +388,34 @@ impl WallpaperPicker {
     }
 
     pub fn close(&self) {
-        let mut inner = self.inner.borrow_mut();
-        if !inner.is_open {
-            return;
-        }
-        inner.is_open = false;
-        inner.worker.current_gen.fetch_add(1, Ordering::Relaxed);
-        (inner.on_open_changed)(false);
-        inner.card.remove_css_class("open");
+        let (window, revealer, card, on_open_changed, was_revealed) = {
+            let mut inner = self.inner.borrow_mut();
+            if !inner.is_open {
+                return;
+            }
+            inner.is_open = false;
+            inner.worker.current_gen.fetch_add(1, Ordering::Relaxed);
+            let was_revealed = inner.revealer.is_child_revealed();
+            if !was_revealed {
+                inner.pages[0].clear();
+                inner.pages[1].clear();
+            }
+            (
+                inner.window.clone(),
+                inner.revealer.clone(),
+                inner.card.clone(),
+                std::rc::Rc::clone(&inner.on_open_changed),
+                was_revealed,
+            )
+        };
 
-        if inner.revealer.is_child_revealed() {
-            inner.revealer.set_reveal_child(false);
-        } else {
-            inner.revealer.set_reveal_child(false);
-            inner.window.set_keyboard_mode(KeyboardMode::None);
-            inner.window.set_visible(false);
+        // Invoke callbacks and GTK state changes only after releasing the RefCell borrow.
+        on_open_changed(false);
+        card.remove_css_class("open");
+        revealer.set_reveal_child(false);
+        if !was_revealed {
+            window.set_keyboard_mode(KeyboardMode::None);
+            window.set_visible(false);
         }
     }
 
@@ -520,11 +577,12 @@ impl WallpaperPicker {
 
         for entry in entries {
             let is_active = current_wallpaper.as_deref() == Some(entry.path.as_path());
-            let (button, picture) = build_tile(&entry, is_active, cmd_tx.clone(), error_label.clone());
+            let (button, picture, active_badge) =
+                build_tile(&entry, is_active, cmd_tx.clone(), error_label.clone());
             inner.pages[next_page].flow.insert(&button, -1);
             inner.pages[next_page]
                 .tiles
-                .insert(entry.path, (picture, button));
+                .insert(entry.path, (picture, button, active_badge));
         }
 
         inner.active_page = next_page;
@@ -537,22 +595,30 @@ impl WallpaperPicker {
         if generation != inner.active_gen {
             return;
         }
-        if let Some((picture, _)) = inner.pages[inner.active_page].tiles.get(&path) {
+        if let Some((picture, _, _)) = inner.pages[inner.active_page].tiles.get(&path) {
             picture.set_filename(Some(&thumb_path));
         }
     }
 
     fn on_wallpaper_applied(&self, path: PathBuf) {
-        let mut inner = self.inner.borrow_mut();
-        inner.error_label.set_visible(false);
-        inner.state.current_wallpaper = Some(path.clone());
-        if let Err(err) = inner.state.save() {
-            eprintln!("ashell: gagal menyimpan state wallpaper: {err}");
-        }
-        for page in &inner.pages {
-            for (entry_path, (_, button)) in &page.tiles {
-                toggle_class(button, "active", entry_path == &path);
+        let should_close = {
+            let mut inner = self.inner.borrow_mut();
+            inner.error_label.set_visible(false);
+            inner.state.current_wallpaper = Some(path.clone());
+            if let Err(err) = inner.state.save() {
+                eprintln!("ashell: gagal menyimpan state wallpaper: {err}");
             }
+            for page in &inner.pages {
+                for (entry_path, (_, button, badge)) in &page.tiles {
+                    let is_active = entry_path == &path;
+                    toggle_class(button, "active", is_active);
+                    badge.set_visible(is_active);
+                }
+            }
+            inner.close_on_select && inner.is_open
+        };
+        if should_close {
+            self.close();
         }
     }
 
@@ -568,7 +634,7 @@ fn build_tile(
     is_active: bool,
     cmd_tx: async_channel::Sender<PickerCommand>,
     error_label: gtk4::Label,
-) -> (gtk4::Button, gtk4::Picture) {
+) -> (gtk4::Button, gtk4::Picture, gtk4::Label) {
     let thumb_wrap = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .overflow(gtk4::Overflow::Hidden)
@@ -578,11 +644,25 @@ fn build_tile(
     let picture = gtk4::Picture::builder()
         .content_fit(gtk4::ContentFit::Cover)
         .can_shrink(true)
+        .hexpand(true)
         .width_request(THUMB_WIDTH)
         .height_request(THUMB_HEIGHT)
         .css_classes(["wallpaper-thumb"])
         .build();
     thumb_wrap.append(&picture);
+
+    let active_badge = gtk4::Label::builder()
+        .label("Active")
+        .halign(gtk4::Align::End)
+        .valign(gtk4::Align::Start)
+        .margin_top(6)
+        .margin_end(6)
+        .visible(is_active)
+        .css_classes(["wallpaper-active-badge"])
+        .build();
+
+    let thumb_overlay = gtk4::Overlay::builder().child(&thumb_wrap).build();
+    thumb_overlay.add_overlay(&active_badge);
 
     let name_label = gtk4::Label::builder()
         .label(&entry.name)
@@ -594,9 +674,9 @@ fn build_tile(
 
     let content = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
-        .spacing(4)
+        .spacing(5)
         .build();
-    content.append(&thumb_wrap);
+    content.append(&thumb_overlay);
     content.append(&name_label);
 
     let button = gtk4::Button::builder()
@@ -620,7 +700,7 @@ fn build_tile(
         });
     });
 
-    (button, picture)
+    (button, picture, active_badge)
 }
 
 fn toggle_class(widget: &impl IsA<gtk4::Widget>, class: &str, enabled: bool) {

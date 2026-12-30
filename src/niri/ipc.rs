@@ -129,22 +129,45 @@ fn run_event_loop(tx: Sender<IpcMessage>) {
     }
 }
 
-/// Sends a one-shot `FocusWorkspace` action over a separate short-lived socket connection
-/// so the read-only `EventStream` socket stays uninterrupted.
-pub fn focus_workspace(workspace_id: u64) {
+#[derive(Debug, Clone, Copy)]
+pub enum ScreenshotMode {
+    Area,
+    Window,
+    Screen,
+}
+
+fn send_action(payload: Value, label: &str) {
     let Some(socket_path) = env::var_os("NIRI_SOCKET") else {
-        eprintln!("ashell: cannot focus workspace, NIRI_SOCKET is not set");
+        eprintln!("ashell: cannot send {label}, NIRI_SOCKET is not set");
         return;
     };
 
     let Ok(mut stream) = UnixStream::connect(&socket_path) else {
-        eprintln!("ashell: failed to connect to NIRI_SOCKET for action");
+        eprintln!("ashell: failed to connect to NIRI_SOCKET for {label}");
         return;
     };
 
     let _ = stream.set_write_timeout(Some(ACTION_TIMEOUT));
     let _ = stream.set_read_timeout(Some(ACTION_TIMEOUT));
 
+    if let Ok(mut encoded) = serde_json::to_vec(&payload) {
+        encoded.push(b'\n');
+        if let Err(err) = stream.write_all(&encoded).and_then(|()| stream.flush()) {
+            eprintln!("ashell: failed to send {label} action: {err}");
+            return;
+        }
+
+        let mut reader = BufReader::new(stream);
+        let mut reply = String::new();
+        if let Err(err) = reader.read_line(&mut reply) {
+            eprintln!("ashell: failed to read {label} reply: {err}");
+        }
+    }
+}
+
+/// Sends a one-shot `FocusWorkspace` action over a separate short-lived socket connection
+/// so the read-only `EventStream` socket stays uninterrupted.
+pub fn focus_workspace(workspace_id: u64) {
     let payload = json!({
         "Action": {
             "FocusWorkspace": {
@@ -152,18 +175,47 @@ pub fn focus_workspace(workspace_id: u64) {
             }
         }
     });
+    send_action(payload, "FocusWorkspace");
+}
 
-    if let Ok(mut encoded) = serde_json::to_vec(&payload) {
-        encoded.push(b'\n');
-        if let Err(err) = stream.write_all(&encoded).and_then(|()| stream.flush()) {
-            eprintln!("ashell: failed to send FocusWorkspace action: {err}");
-            return;
-        }
+/// Triggers Niri's native screenshot actions (copies to clipboard and saves per `screenshot-path`).
+pub fn take_screenshot(mode: ScreenshotMode) {
+    let (payload, label) = match mode {
+        ScreenshotMode::Area => (
+            json!({ "Action": { "Screenshot": { "show_pointer": true } } }),
+            "Screenshot",
+        ),
+        ScreenshotMode::Window => (
+            json!({
+                "Action": {
+                    "ScreenshotWindow": {
+                        "id": null,
+                        "write_to_disk": true,
+                        "show_pointer": false
+                    }
+                }
+            }),
+            "ScreenshotWindow",
+        ),
+        ScreenshotMode::Screen => (
+            json!({
+                "Action": {
+                    "ScreenshotScreen": {
+                        "write_to_disk": true,
+                        "show_pointer": true
+                    }
+                }
+            }),
+            "ScreenshotScreen",
+        ),
+    };
+    send_action(payload, label);
+}
 
-        let mut reader = BufReader::new(stream);
-        let mut reply = String::new();
-        if let Err(err) = reader.read_line(&mut reply) {
-            eprintln!("ashell: failed to read FocusWorkspace reply: {err}");
-        }
-    }
+/// Logs out of the current Niri session via native IPC.
+pub fn quit() {
+    send_action(
+        json!({ "Action": { "Quit": { "skip_confirmation": true } } }),
+        "Quit",
+    );
 }

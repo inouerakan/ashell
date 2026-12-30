@@ -26,18 +26,19 @@ fn ensure_daemon() -> Result<(), String> {
         Err(err) => return Err(format!("gagal menjalankan awww query: {err}")),
     }
 
-    Command::new("awww-daemon")
+    // Launch detached via `sh` and immediately reap `sh` so `awww-daemon` is
+    // reparented to PID 1 and can never remain a zombie child of `ashell`.
+    let status = Command::new("sh")
+        .args(["-c", "awww-daemon </dev/null >/dev/null 2>&1 &"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()
-        .map_err(|err| {
-            if err.kind() == io::ErrorKind::NotFound {
-                "awww-daemon belum terpasang (sudo pacman -S awww)".to_owned()
-            } else {
-                format!("gagal menjalankan awww-daemon: {err}")
-            }
-        })?;
+        .status()
+        .map_err(|err| format!("gagal menjalankan awww-daemon: {err}"))?;
+
+    if !status.success() {
+        return Err(format!("gagal menjalankan awww-daemon (status {status})"));
+    }
 
     for _ in 0..DAEMON_POLL_ATTEMPTS {
         thread::sleep(DAEMON_POLL_DELAY);
@@ -49,24 +50,32 @@ fn ensure_daemon() -> Result<(), String> {
     Err("awww-daemon tidak merespons tepat waktu".to_owned())
 }
 
-/// Applies `path` to all connected monitors via `awww img` with a smooth transition.
-pub fn apply_wallpaper(path: &Path) -> Result<(), String> {
+/// Applies `path` to all connected monitors via `awww img` with configured transition settings.
+pub fn apply_wallpaper(
+    path: &Path,
+    transition_type: &str,
+    transition_duration: f64,
+    transition_fps: u32,
+) -> Result<(), String> {
     if !path.is_file() {
         return Err(format!("file tidak ditemukan: {}", path.display()));
     }
 
     ensure_daemon()?;
 
+    let duration_arg = format!("{transition_duration:.2}");
+    let fps_arg = transition_fps.to_string();
+
     let output = Command::new("awww")
         .arg("img")
         .arg(path)
         .args([
             "--transition-type",
-            "grow",
+            transition_type,
             "--transition-duration",
-            "0.6",
+            &duration_arg,
             "--transition-fps",
-            "60",
+            &fps_arg,
         ])
         .stdin(Stdio::null())
         .output()

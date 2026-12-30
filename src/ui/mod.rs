@@ -1,17 +1,40 @@
+pub mod bluetooth_panel;
+pub mod clipboard_panel;
 pub mod clock;
+pub mod control_center;
 pub mod css;
+pub mod custom_modules;
+pub mod launcher_panel;
+pub mod notification_center;
+pub mod notification_toast;
+pub mod osd;
+pub mod overlay;
+pub mod screenshot_panel;
+pub mod session_panel;
 pub mod wallpaper_picker;
+pub mod wifi_panel;
 pub mod window_title;
 pub mod workspaces;
 
 use std::collections::HashMap;
+use std::path::Path;
 
+use gtk4::gdk;
+use gtk4::glib;
 use gtk4::prelude::*;
 
+use crate::audio::AudioState;
+use crate::config::{BarPosition, Config};
 use crate::niri::{IpcMessage, NiriEvent, Window, Workspace};
+use crate::power::BatteryState;
+use crate::tray::{TrayHost, TrayItem};
 use crate::ui::clock::ClockWidget;
+use crate::ui::control_center::volume_icon_name;
+use crate::ui::custom_modules::CustomModulesHost;
+use crate::ui::wifi_panel::status_icon_name;
 use crate::ui::window_title::WindowTitleWidget;
 use crate::ui::workspaces::WorkspacesWidget;
+use crate::wifi::WifiStatus;
 
 #[derive(Default)]
 struct BarState {
@@ -122,31 +145,237 @@ impl BarState {
     }
 }
 
+pub struct BarCallbacks {
+    pub on_toggle_wallpaper: Box<dyn Fn()>,
+    pub on_toggle_screenshot: Box<dyn Fn()>,
+    pub on_toggle_clipboard: Box<dyn Fn()>,
+    pub on_toggle_notifications: Box<dyn Fn()>,
+    pub on_toggle_control_center: Box<dyn Fn()>,
+    pub on_toggle_wifi: Box<dyn Fn()>,
+    pub on_toggle_bluetooth: Box<dyn Fn()>,
+    pub on_toggle_session: Box<dyn Fn()>,
+}
+
 pub struct StatusBar {
     root: gtk4::CenterBox,
     wallpaper_trigger: gtk4::Button,
+    tray_box: gtk4::Box,
+    screenshot_trigger: gtk4::Button,
+    clipboard_trigger: gtk4::Button,
+    notif_wrap: gtk4::Overlay,
+    notif_trigger: gtk4::Button,
+    notif_dot: gtk4::Box,
+    wifi_wrap: gtk4::Overlay,
+    wifi_trigger: gtk4::Button,
+    wifi_icon: gtk4::Image,
+    wifi_dot: gtk4::Box,
+    bluetooth_trigger: gtk4::Button,
+    power_trigger: gtk4::Button,
+    qs_pill: gtk4::Box,
+    qs_wifi_icon: gtk4::Image,
+    qs_wifi_dot: gtk4::Box,
+    qs_audio_icon: gtk4::Image,
+    qs_battery_box: gtk4::Box,
+    qs_battery_icon: gtk4::Image,
+    qs_battery_label: gtk4::Label,
+    custom_modules: CustomModulesHost,
     workspaces: WorkspacesWidget,
     window_title: WindowTitleWidget,
-    _clock: ClockWidget,
+    clock: ClockWidget,
+    show_window_title: bool,
+    show_tray: bool,
+    show_audio_icon: bool,
+    show_battery: bool,
+    battery_low_threshold: u8,
+    tray_icon_size: i32,
+    battery_present: bool,
+    has_tray_items: bool,
     state: BarState,
 }
 
 impl StatusBar {
-    pub fn new(on_toggle_wallpaper: impl Fn() + 'static) -> Self {
+    pub fn new(config: &Config, cb: BarCallbacks) -> Self {
+        let BarCallbacks {
+            on_toggle_wallpaper,
+            on_toggle_screenshot,
+            on_toggle_clipboard,
+            on_toggle_notifications,
+            on_toggle_control_center,
+            on_toggle_wifi,
+            on_toggle_bluetooth,
+            on_toggle_session,
+        } = cb;
+
         let wallpaper_trigger = gtk4::Button::builder()
             .icon_name("image-x-generic-symbolic")
             .can_focus(false)
             .focus_on_click(false)
             .tooltip_text("Ganti wallpaper")
-            .css_classes(["wallpaper-trigger"])
+            .css_classes(["icon-btn", "wallpaper-trigger"])
             .build();
-        wallpaper_trigger.connect_clicked(move |_| {
-            on_toggle_wallpaper();
-        });
+        wallpaper_trigger.connect_clicked(move |_| on_toggle_wallpaper());
 
-        let workspaces = WorkspacesWidget::new();
+        let tray_box = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(4)
+            .visible(false)
+            .css_classes(["tray-box"])
+            .build();
+
+        let screenshot_trigger = gtk4::Button::builder()
+            .icon_name("camera-photo-symbolic")
+            .can_focus(false)
+            .focus_on_click(false)
+            .tooltip_text("Screenshot")
+            .css_classes(["icon-btn", "bar-right-btn", "screenshot-trigger"])
+            .build();
+        screenshot_trigger.connect_clicked(move |_| on_toggle_screenshot());
+
+        let clipboard_trigger = gtk4::Button::builder()
+            .icon_name("edit-paste-symbolic")
+            .can_focus(false)
+            .focus_on_click(false)
+            .tooltip_text("Clipboard")
+            .css_classes(["icon-btn", "bar-right-btn", "clipboard-trigger"])
+            .build();
+        clipboard_trigger.connect_clicked(move |_| on_toggle_clipboard());
+
+        // Notification Bell + unread coral dot
+        let notif_trigger = gtk4::Button::builder()
+            .icon_name("preferences-system-notifications-symbolic")
+            .can_focus(false)
+            .focus_on_click(false)
+            .tooltip_text("Notifikasi")
+            .css_classes(["icon-btn", "notif-trigger"])
+            .build();
+        notif_trigger.connect_clicked(move |_| on_toggle_notifications());
+
+        let notif_dot = gtk4::Box::builder()
+            .width_request(7)
+            .height_request(7)
+            .halign(gtk4::Align::End)
+            .valign(gtk4::Align::Start)
+            .can_target(false)
+            .visible(false)
+            .css_classes(["notif-dot"])
+            .build();
+
+        let notif_wrap = gtk4::Overlay::builder()
+            .css_classes(["notif-trigger-wrap"])
+            .child(&notif_trigger)
+            .build();
+        notif_wrap.add_overlay(&notif_dot);
+
+        // Optional standalone Wi-Fi trigger
+        let wifi_icon = gtk4::Image::builder()
+            .icon_name("network-wireless-offline-symbolic")
+            .pixel_size(15)
+            .build();
+        let wifi_trigger = gtk4::Button::builder()
+            .can_focus(false)
+            .focus_on_click(false)
+            .tooltip_text("Wi-Fi")
+            .css_classes(["icon-btn", "wifi-trigger"])
+            .child(&wifi_icon)
+            .build();
+        wifi_trigger.connect_clicked(move |_| on_toggle_wifi());
+
+        let wifi_dot = gtk4::Box::builder()
+            .width_request(7)
+            .height_request(7)
+            .halign(gtk4::Align::End)
+            .valign(gtk4::Align::Start)
+            .can_target(false)
+            .visible(false)
+            .css_classes(["wifi-dot"])
+            .build();
+
+        let wifi_wrap = gtk4::Overlay::builder()
+            .css_classes(["wifi-trigger-wrap"])
+            .child(&wifi_trigger)
+            .build();
+        wifi_wrap.add_overlay(&wifi_dot);
+
+        // Optional standalone Bluetooth & Power buttons
+        let bluetooth_trigger = gtk4::Button::builder()
+            .icon_name("bluetooth-symbolic")
+            .can_focus(false)
+            .focus_on_click(false)
+            .tooltip_text("Bluetooth")
+            .css_classes(["icon-btn", "bar-right-btn", "bluetooth-trigger"])
+            .build();
+        bluetooth_trigger.connect_clicked(move |_| on_toggle_bluetooth());
+
+        let power_trigger = gtk4::Button::builder()
+            .icon_name("system-shutdown-symbolic")
+            .can_focus(false)
+            .focus_on_click(false)
+            .tooltip_text("Menu Sesi & Daya")
+            .css_classes(["icon-btn", "bar-right-btn", "power-trigger"])
+            .build();
+        power_trigger.connect_clicked(move |_| on_toggle_session());
+
+        // Quick Settings Pill (Opsi A): Wi-Fi + Audio + Battery -> opens Control Center
+        let qs_wifi_icon = gtk4::Image::builder()
+            .icon_name("network-wireless-offline-symbolic")
+            .pixel_size(14)
+            .build();
+        let qs_wifi_dot = gtk4::Box::builder()
+            .width_request(6)
+            .height_request(6)
+            .halign(gtk4::Align::End)
+            .valign(gtk4::Align::Start)
+            .can_target(false)
+            .visible(false)
+            .css_classes(["wifi-dot"])
+            .build();
+        let qs_wifi_wrap = gtk4::Overlay::builder().child(&qs_wifi_icon).build();
+        qs_wifi_wrap.add_overlay(&qs_wifi_dot);
+
+        let qs_audio_icon = gtk4::Image::builder()
+            .icon_name("audio-volume-medium-symbolic")
+            .pixel_size(14)
+            .build();
+
+        let qs_battery_icon = gtk4::Image::builder()
+            .icon_name("battery-good-symbolic")
+            .pixel_size(14)
+            .build();
+        let qs_battery_label = gtk4::Label::builder()
+            .label("100%")
+            .css_classes(["battery-pct"])
+            .build();
+        let qs_battery_box = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(3)
+            .valign(gtk4::Align::Center)
+            .visible(false)
+            .css_classes(["battery-chip"])
+            .build();
+        qs_battery_box.append(&qs_battery_icon);
+        qs_battery_box.append(&qs_battery_label);
+
+        let qs_pill = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(8)
+            .valign(gtk4::Align::Center)
+            .tooltip_text("Control Center")
+            .css_classes(["quick-settings-pill"])
+            .build();
+        qs_pill.set_cursor_from_name(Some("pointer"));
+        qs_pill.append(&qs_wifi_wrap);
+        qs_pill.append(&qs_audio_icon);
+        qs_pill.append(&qs_battery_box);
+        {
+            let click = gtk4::GestureClick::new();
+            click.connect_released(move |_, _, _, _| on_toggle_control_center());
+            qs_pill.add_controller(click);
+        }
+
+        let custom_modules = CustomModulesHost::new();
+        let workspaces = WorkspacesWidget::new(config.workspaces.clone());
         let window_title = WindowTitleWidget::new();
-        let clock = ClockWidget::new();
+        let clock = ClockWidget::new(config.clock.clone());
 
         let left = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
@@ -154,22 +383,137 @@ impl StatusBar {
             .build();
         left.append(&wallpaper_trigger);
         left.append(workspaces.widget());
+        left.append(custom_modules.left_widget());
+
+        let right = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .css_classes(["bar-right"])
+            .build();
+        right.append(custom_modules.right_widget());
+        right.append(&tray_box);
+        right.append(&screenshot_trigger);
+        right.append(&clipboard_trigger);
+        right.append(&notif_wrap);
+        right.append(&bluetooth_trigger);
+        right.append(&wifi_wrap);
+        right.append(&qs_pill);
+        right.append(&power_trigger);
+        right.append(clock.widget());
 
         let root = gtk4::CenterBox::builder()
             .css_classes(["bar"])
             .start_widget(&left)
             .center_widget(window_title.widget())
-            .end_widget(clock.widget())
+            .end_widget(&right)
             .build();
 
-        Self {
+        let mut bar = Self {
             root,
             wallpaper_trigger,
+            tray_box,
+            screenshot_trigger,
+            clipboard_trigger,
+            notif_wrap,
+            notif_trigger,
+            notif_dot,
+            wifi_wrap,
+            wifi_trigger,
+            wifi_icon,
+            wifi_dot,
+            bluetooth_trigger,
+            power_trigger,
+            qs_pill,
+            qs_wifi_icon,
+            qs_wifi_dot,
+            qs_audio_icon,
+            qs_battery_box,
+            qs_battery_icon,
+            qs_battery_label,
+            custom_modules,
             workspaces,
             window_title,
-            _clock: clock,
+            clock,
+            show_window_title: config.bar.show_window_title,
+            show_tray: config.bar.show_tray,
+            show_audio_icon: config.bar.show_audio_icon,
+            show_battery: config.bar.show_battery,
+            battery_low_threshold: config.bar.battery_low_threshold,
+            tray_icon_size: config.tray.icon_size,
+            battery_present: false,
+            has_tray_items: false,
             state: BarState::default(),
+        };
+        bar.apply_config(config);
+        bar
+    }
+
+    pub fn apply_config(&mut self, config: &Config) {
+        self.root.set_height_request(config.bar.height);
+        if config.bar.position == BarPosition::Bottom {
+            self.root.add_css_class("bottom");
+        } else {
+            self.root.remove_css_class("bottom");
         }
+        if config.bar.height <= 32 {
+            self.root.add_css_class("compact");
+        } else {
+            self.root.remove_css_class("compact");
+        }
+
+        self.show_tray = config.bar.show_tray;
+        self.show_audio_icon = config.bar.show_audio_icon;
+        self.show_battery = config.bar.show_battery;
+        self.battery_low_threshold = config.bar.battery_low_threshold;
+        self.tray_icon_size = config.tray.icon_size;
+
+        let icon_sz = config.bar.icon_size;
+        self.wifi_icon.set_pixel_size(icon_sz);
+        self.qs_wifi_icon.set_pixel_size((icon_sz - 1).max(10));
+        self.qs_audio_icon.set_pixel_size((icon_sz - 1).max(10));
+        self.qs_battery_icon.set_pixel_size((icon_sz - 1).max(10));
+
+        self.wallpaper_trigger
+            .set_visible(config.bar.show_wallpaper_button);
+        self.workspaces
+            .widget()
+            .set_visible(config.bar.show_workspaces);
+        self.tray_box
+            .set_visible(self.show_tray && self.has_tray_items);
+        self.screenshot_trigger
+            .set_visible(config.bar.show_screenshot_button);
+        self.clipboard_trigger
+            .set_visible(config.bar.show_clipboard_button);
+        self.notif_wrap
+            .set_visible(config.bar.show_notifications_button);
+        self.wifi_wrap.set_visible(config.bar.show_wifi_button);
+        self.bluetooth_trigger
+            .set_visible(config.bar.show_bluetooth_button);
+        self.power_trigger.set_visible(config.bar.show_power_button);
+        self.qs_pill.set_visible(config.bar.show_quick_settings);
+        self.qs_audio_icon.set_visible(self.show_audio_icon);
+        self.qs_battery_box
+            .set_visible(self.show_battery && self.battery_present);
+        self.qs_battery_label
+            .set_visible(config.bar.show_battery_percent);
+        self.clock.widget().set_visible(config.bar.show_clock);
+
+        self.window_title
+            .set_max_width_chars(config.bar.window_title_max_chars);
+        self.show_window_title = config.bar.show_window_title;
+        if self.show_window_title {
+            self.window_title.update(self.state.active_window_title());
+        } else {
+            self.window_title.update("");
+        }
+
+        self.clock.update_config(config.clock.clone());
+        self.workspaces
+            .set_config(config.workspaces.clone(), &self.state.workspaces);
+        self.custom_modules.apply(&config.custom_modules);
+    }
+
+    pub fn shutdown_custom_modules(&mut self) {
+        self.custom_modules.shutdown();
     }
 
     pub fn widget(&self) -> &gtk4::CenterBox {
@@ -177,10 +521,159 @@ impl StatusBar {
     }
 
     pub fn set_wallpaper_open(&self, open: bool) {
-        if open {
-            self.wallpaper_trigger.add_css_class("active");
+        toggle_active(&self.wallpaper_trigger, open);
+    }
+
+    pub fn set_screenshot_open(&self, open: bool) {
+        toggle_active(&self.screenshot_trigger, open);
+    }
+
+    pub fn set_clipboard_open(&self, open: bool) {
+        toggle_active(&self.clipboard_trigger, open);
+    }
+
+    pub fn set_notifications_open(&self, open: bool) {
+        toggle_active(&self.notif_trigger, open);
+    }
+
+    pub fn set_control_center_open(&self, open: bool) {
+        toggle_active(&self.qs_pill, open);
+    }
+
+    pub fn set_wifi_open(&self, open: bool) {
+        toggle_active(&self.wifi_trigger, open);
+    }
+
+    pub fn set_bluetooth_open(&self, open: bool) {
+        toggle_active(&self.bluetooth_trigger, open);
+    }
+
+    pub fn set_session_open(&self, open: bool) {
+        toggle_active(&self.power_trigger, open);
+    }
+
+    pub fn update_wifi_status(&self, status: &WifiStatus) {
+        let icon_name = status_icon_name(status);
+        self.wifi_icon.set_icon_name(Some(icon_name));
+        self.qs_wifi_icon.set_icon_name(Some(icon_name));
+
+        for dot in [&self.wifi_dot, &self.qs_wifi_dot] {
+            dot.remove_css_class("connected");
+            dot.remove_css_class("disconnected");
+        }
+
+        if !status.radio_enabled {
+            self.wifi_trigger.add_css_class("disabled");
+            self.wifi_dot.set_visible(false);
+            self.qs_wifi_dot.set_visible(false);
+            self.wifi_trigger.set_tooltip_text(Some("Wi-Fi: Off"));
+        } else if let Some(ssid) = &status.connected_ssid {
+            self.wifi_trigger.remove_css_class("disabled");
+            self.wifi_dot.add_css_class("connected");
+            self.qs_wifi_dot.add_css_class("connected");
+            self.wifi_dot.set_visible(true);
+            self.qs_wifi_dot.set_visible(true);
+            let tooltip = match status.signal {
+                Some(sig) => format!("Wi-Fi: {ssid} ({sig}%)"),
+                None => format!("Wi-Fi: {ssid}"),
+            };
+            self.wifi_trigger.set_tooltip_text(Some(&tooltip));
         } else {
-            self.wallpaper_trigger.remove_css_class("active");
+            self.wifi_trigger.remove_css_class("disabled");
+            self.wifi_dot.add_css_class("disconnected");
+            self.qs_wifi_dot.add_css_class("disconnected");
+            self.wifi_dot.set_visible(true);
+            self.qs_wifi_dot.set_visible(true);
+            self.wifi_trigger
+                .set_tooltip_text(Some("Wi-Fi: Not connected"));
+        }
+    }
+
+    pub fn update_audio_status(&self, state: &AudioState) {
+        self.qs_audio_icon
+            .set_icon_name(Some(volume_icon_name(state.volume, state.muted)));
+        if state.muted {
+            self.qs_audio_icon.add_css_class("muted");
+        } else {
+            self.qs_audio_icon.remove_css_class("muted");
+        }
+    }
+
+    pub fn update_battery_status(&mut self, state: &BatteryState) {
+        self.battery_present = state.present;
+        self.qs_battery_box
+            .set_visible(self.show_battery && state.present);
+        if !state.present {
+            return;
+        }
+        self.qs_battery_icon.set_icon_name(Some(state.icon_name()));
+        self.qs_battery_label.set_label(&format!("{}%", state.percent));
+        self.qs_battery_box.remove_css_class("charging");
+        self.qs_battery_box.remove_css_class("low");
+        if state.charging || state.full {
+            self.qs_battery_box.add_css_class("charging");
+        } else if state.percent <= self.battery_low_threshold {
+            self.qs_battery_box.add_css_class("low");
+        }
+    }
+
+    pub fn update_notifications_unread(&self, unread: usize, dnd: bool) {
+        self.notif_dot.set_visible(unread > 0);
+        if dnd {
+            self.notif_trigger
+                .set_icon_name("notifications-disabled-symbolic");
+            self.notif_trigger.add_css_class("dnd");
+        } else {
+            self.notif_trigger
+                .set_icon_name("preferences-system-notifications-symbolic");
+            self.notif_trigger.remove_css_class("dnd");
+        }
+    }
+
+    pub fn update_tray_items(&mut self, items: &[TrayItem], host: &TrayHost) {
+        while let Some(child) = self.tray_box.first_child() {
+            self.tray_box.remove(&child);
+        }
+        self.has_tray_items = !items.is_empty();
+        self.tray_box
+            .set_visible(self.show_tray && self.has_tray_items);
+
+        for item in items {
+            let icon = build_tray_icon_image(item, self.tray_icon_size);
+            let btn = gtk4::Button::builder()
+                .can_focus(false)
+                .focus_on_click(false)
+                .tooltip_text(&item.tooltip)
+                .css_classes(["icon-btn", "tray-btn"])
+                .child(&icon)
+                .build();
+
+            let host_l = host.clone();
+            let item_l = item.clone();
+            btn.connect_clicked(move |_| {
+                host_l.activate(&item_l);
+            });
+
+            if item.menu_path.is_some() {
+                let host_r = host.clone();
+                let item_r = item.clone();
+                let btn_ref = btn.clone();
+                let rclick = gtk4::GestureClick::builder().button(3).build();
+                rclick.connect_released(move |_, _, _, _| {
+                    let host_cb = host_r.clone();
+                    let item_cb = item_r.clone();
+                    let anchor = btn_ref.clone();
+                    host_r.fetch_menu(&item_r, move |entries| {
+                        if entries.is_empty() {
+                            return;
+                        }
+                        show_tray_menu(&anchor, &host_cb, &item_cb, &entries);
+                    });
+                });
+                btn.add_controller(rclick);
+            }
+
+            self.tray_box.append(&btn);
         }
     }
 
@@ -191,7 +684,7 @@ impl StatusBar {
                 if update_ws {
                     self.workspaces.update(&self.state.workspaces);
                 }
-                if update_title {
+                if update_title && self.show_window_title {
                     self.window_title.update(self.state.active_window_title());
                 }
             }
@@ -201,6 +694,191 @@ impl StatusBar {
                 self.window_title.update("");
             }
         }
+    }
+}
+
+fn build_tray_icon_image(item: &TrayItem, pixel_size: i32) -> gtk4::Image {
+    let icon_theme = gdk::Display::default().map(|d| gtk4::IconTheme::for_display(&d));
+
+    // 1. Direct absolute file path in IconName (used by many Electron/libappindicator apps)
+    let name = item.icon_name.trim();
+    if !name.is_empty() {
+        let p = Path::new(name);
+        if p.is_file() {
+            let img = gtk4::Image::from_file(p);
+            img.set_pixel_size(pixel_size);
+            return img;
+        }
+    }
+
+    // 2. Custom IconThemePath provided by the app (e.g. Spotify, Steam, Electron temp dir)
+    if let Some(theme_dir) = item.icon_theme_path.as_deref().filter(|s| !s.is_empty()) {
+        if !name.is_empty() {
+            let base = Path::new(theme_dir);
+            for candidate in [
+                base.join(name),
+                base.join(format!("{name}.png")),
+                base.join(format!("{name}.svg")),
+                base.join(format!("{name}.xpm")),
+            ] {
+                if candidate.is_file() {
+                    let img = gtk4::Image::from_file(&candidate);
+                    img.set_pixel_size(pixel_size);
+                    return img;
+                }
+            }
+        }
+        if let Some(ref theme) = icon_theme {
+            let existing = theme.search_path();
+            if !existing.iter().any(|p| p == Path::new(theme_dir)) {
+                theme.add_search_path(theme_dir);
+            }
+        }
+    }
+
+    // 3. System / app-augmented IconTheme match for IconName
+    if !name.is_empty()
+        && icon_theme
+            .as_ref()
+            .is_some_and(|theme| theme.has_icon(name))
+    {
+        return gtk4::Image::builder()
+            .icon_name(name)
+            .pixel_size(pixel_size)
+            .build();
+    }
+
+    // 4. Embedded IconPixmap (raw ARGB32 -> RGBA8888 texture)
+    if let Some(pixmap) = &item.icon_pixmap {
+        let bytes = glib::Bytes::from(&pixmap.rgba);
+        let stride = (pixmap.width as usize).saturating_mul(4);
+        let tex = gdk::MemoryTexture::new(
+            pixmap.width,
+            pixmap.height,
+            gdk::MemoryFormat::R8g8b8a8,
+            &bytes,
+            stride,
+        );
+        return gtk4::Image::builder()
+            .paintable(&tex)
+            .pixel_size(pixel_size)
+            .build();
+    }
+
+    // 5. Fallback lookup by Id / Title in IconTheme (e.g. "spotify", "spotify-client")
+    if let Some(ref theme) = icon_theme {
+        let id_low = item.id.trim().to_lowercase();
+        let title_low = item.title.trim().to_lowercase();
+        for cand in [
+            item.id.trim().to_owned(),
+            id_low.clone(),
+            format!("{id_low}-client"),
+            title_low,
+        ] {
+            if !cand.is_empty() && theme.has_icon(&cand) {
+                return gtk4::Image::builder()
+                    .icon_name(&cand)
+                    .pixel_size(pixel_size)
+                    .build();
+            }
+        }
+    }
+
+    gtk4::Image::builder()
+        .icon_name("application-x-executable-symbolic")
+        .pixel_size(pixel_size)
+        .build()
+}
+
+fn show_tray_menu(
+    anchor: &gtk4::Button,
+    host: &TrayHost,
+    item: &TrayItem,
+    entries: &[crate::tray::TrayMenuEntry],
+) {
+    let menu_box = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(2)
+        .css_classes(["tray-menu-box"])
+        .build();
+
+    let popover = gtk4::Popover::builder()
+        .has_arrow(false)
+        .css_classes(["tray-popover"])
+        .child(&menu_box)
+        .build();
+    popover.set_parent(anchor);
+
+    for entry in entries {
+        if entry.is_separator {
+            let sep = gtk4::Separator::new(gtk4::Orientation::Horizontal);
+            menu_box.append(&sep);
+            continue;
+        }
+        let btn = gtk4::Button::builder()
+            .label(&entry.label)
+            .sensitive(entry.enabled)
+            .can_focus(false)
+            .focus_on_click(false)
+            .css_classes(["tray-menu-item"])
+            .build();
+        if let Some(lbl) = btn.child().and_then(|w| w.downcast::<gtk4::Label>().ok()) {
+            lbl.set_halign(gtk4::Align::Start);
+            lbl.set_xalign(0.0);
+        }
+        let host_c = host.clone();
+        let item_c = item.clone();
+        let id = entry.id;
+        let pop_c = popover.clone();
+        btn.connect_clicked(move |_| {
+            pop_c.popdown();
+            host_c.click_menu_item(&item_c, id);
+        });
+        menu_box.append(&btn);
+    }
+
+    popover.connect_closed(|p| {
+        let p = p.clone();
+        glib::idle_add_local_once(move || {
+            if p.parent().is_some() {
+                p.unparent();
+            }
+        });
+    });
+    popover.popup();
+}
+
+pub(crate) fn set_fixed_scroll_height(scroll: &gtk4::ScrolledWindow, height: i32) {
+    scroll.set_min_content_height(-1);
+    scroll.set_max_content_height(height);
+    scroll.set_min_content_height(height);
+}
+
+pub(crate) fn apply_overlay_layout(
+    revealer: &gtk4::Revealer,
+    card: &gtk4::Box,
+    position: BarPosition,
+    width: i32,
+    reveal_ms: u32,
+) {
+    card.set_width_request(width);
+    revealer.set_transition_duration(reveal_ms);
+    if position == BarPosition::Bottom {
+        revealer.set_valign(gtk4::Align::End);
+        revealer.set_transition_type(gtk4::RevealerTransitionType::SlideUp);
+        card.add_css_class("bottom");
+    } else {
+        revealer.set_valign(gtk4::Align::Start);
+        revealer.set_transition_type(gtk4::RevealerTransitionType::SlideDown);
+        card.remove_css_class("bottom");
+    }
+}
+
+fn toggle_active(widget: &impl IsA<gtk4::Widget>, active: bool) {
+    if active {
+        widget.add_css_class("active");
+    } else {
+        widget.remove_css_class("active");
     }
 }
 
