@@ -1,0 +1,277 @@
+window.ashell-window {
+  background-color: transparent;
+  color: #e4e7f1;
+  font-family: "Inter", "Noto Sans", system-ui, sans-serif;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.bar {
+  background-color: rgba(18, 20, 28, 0.88);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  min-height: 32px;
+  padding: 2px 10px;
+}
+
+/* Kiri: Trigger Wallpaper + Workspaces */
+.bar-left {
+  padding: 2px 0;
+}
+
+button.wallpaper-trigger {
+  all: unset;
+  min-width: 26px;
+  min-height: 22px;
+  padding: 0 6px;
+  margin-right: 8px;
+  border-radius: 6px;
+  color: rgba(228, 231, 241, 0.78);
+  background-color: rgba(255, 255, 255, 0.05);
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+button.wallpaper-trigger:hover {
+  background-color: rgba(255, 255, 255, 0.12);
+  color: #e4e7f1;
+}
+
+button.wallpaper-trigger.active {
+  background-color: #7aa2f7;
+  color: #10131a;
+}
+
+.workspaces {
+  padding: 0;
+}
+
+button.workspace {
+  all: unset;
+  min-width: 24px;
+  min-height: 22px;
+  padding: 0 8px;
+  margin-right: 4px;
+  border-radius: 6px;
+  color: rgba(228, 231, 241, 0.55);
+  background-color: transparent;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+button.workspace:hover {
+  background-color: rgba(255, 255, 255, 0.08);
+  color: rgba(228, 231, 241, 0.9);
+}
+
+button.workspace.occupied {
+  color: rgba(228, 231, 241, 0.82);
+}
+
+button.workspace.active {
+  background-color: rgba(122, 162, 247, 0.22);
+  color: #dbe6ff;
+}
+
+button.workspace.focused {
+  background-color: #7aa2f7;
+  color: #10131a;
+  font-weight: 700;
+}
+
+button.workspace.urgent {
+  background-color: #f7768e;
+  color: #10131a;
+  font-weight: 700;
+}
+
+/* Tengah: Active Window Title */
+.window-title {
+  padding: 2px 12px;
+  border-radius: 6px;
+  background-color: rgba(255, 255, 255, 0.05);
+  color: rgba(228, 231, 241, 0.92);
+  font-weight: 500;
+}
+
+/* Kanan: Clock & Date */
+.clock {
+  padding: 2px 10px;
+  border-radius: 6px;
+  background-color: rgba(255, 255, 255, 0.05);
+  font-feature-settings: "tnum";
+}
+
+.clock-date {
+  color: rgba(228, 231, 241, 0.65);
+  margin-right: 8px;
+  font-weight: 400;
+}
+
+.clock-time {
+  color: #e4e7f1;
+  font-weight: 600;
+}
+
+/* Overlay Wallpaper Picker */
+window.ashell-picker-window {
+  background-color: transparent;
+  color: #e4e7f1;
+  font-family: "Inter", "Noto Sans", system-ui, sans-serif;
+  font-size: 13px;
+}
+
+.picker-backdrop {
+  background-color: transparent;
+}
+
+.picker-card {
+  background-color: rgba(18, 20, 28, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-top: none;
+  border-radius: 0 0 14px 14px;
+  padding: 12px 14px 14px 14px;
+  margin-bottom: 24px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+  opacity: 0;
+  transform: translateY(-10px) scale(0.985);
+  transition: opacity 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.picker-card.open {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+.picker-header {
+  margin-bottom: 10px;
+}
+
+.picker-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: #e4e7f1;
+}
+
+.picker-meta {
+  font-size: 12px;
+  color: rgba(228, 231, 241, 0.55);
+}
+
+button.picker-close {
+  all: unset;
+  min-width: 24px;
+  min-height: 24px;
+  border-radius: 6px;
+  color: rgba(228, 231, 241, 0.65);
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+button.picker-close:hover {
+  background-color: rgba(255, 255, 255, 0.1);
+  color: #e4e7f1;
+}
+
+.picker-error {
+  margin-bottom: 10px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background-color: rgba(247, 118, 142, 0.16);
+  border: 1px solid rgba(247, 118, 142, 0.35);
+  color: #ffb3c1;
+  font-size: 12px;
+}
+
+.picker-folders-scroll {
+  margin-bottom: 10px;
+}
+
+.picker-folders {
+  padding-bottom: 2px;
+}
+
+button.folder-chip {
+  all: unset;
+  padding: 5px 11px;
+  border-radius: 8px;
+  background-color: rgba(255, 255, 255, 0.06);
+  color: rgba(228, 231, 241, 0.78);
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+button.folder-chip:hover {
+  background-color: rgba(255, 255, 255, 0.12);
+  color: #e4e7f1;
+}
+
+button.folder-chip.selected {
+  background-color: #7aa2f7;
+  color: #10131a;
+}
+
+.folder-chip-name {
+  font-weight: 600;
+  font-size: 12px;
+}
+
+.folder-chip-count {
+  font-size: 11px;
+  opacity: 0.68;
+  font-feature-settings: "tnum";
+}
+
+.picker-scroll scrollbar,
+.picker-folders-scroll scrollbar {
+  background-color: transparent;
+}
+
+.picker-scroll scrollbar slider,
+.picker-folders-scroll scrollbar slider {
+  min-width: 5px;
+  min-height: 5px;
+  border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.18);
+}
+
+.picker-scroll scrollbar slider:hover,
+.picker-folders-scroll scrollbar slider:hover {
+  background-color: rgba(255, 255, 255, 0.32);
+}
+
+.wallpaper-grid {
+  padding: 2px;
+}
+
+button.wallpaper-tile {
+  all: unset;
+  padding: 4px;
+  border-radius: 10px;
+  border: 2px solid transparent;
+  background-color: rgba(255, 255, 255, 0.03);
+  transition: background-color 140ms ease, border-color 140ms ease, transform 140ms ease;
+}
+
+button.wallpaper-tile:hover {
+  background-color: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.18);
+}
+
+button.wallpaper-tile.active {
+  border-color: #7aa2f7;
+  background-color: rgba(122, 162, 247, 0.14);
+}
+
+.wallpaper-thumb-wrap {
+  border-radius: 7px;
+  background-color: rgba(255, 255, 255, 0.05);
+}
+
+.wallpaper-name {
+  font-size: 11px;
+  color: rgba(228, 231, 241, 0.78);
+  padding: 0 2px;
+}
+
+.picker-empty {
+  padding: 36px 16px;
+  color: rgba(228, 231, 241, 0.55);
+  font-size: 13px;
+}

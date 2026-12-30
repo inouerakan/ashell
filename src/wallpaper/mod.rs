@@ -1,0 +1,203 @@
+pub mod backend;
+pub mod scanner;
+pub mod state;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
+
+use async_channel::{Receiver, Sender};
+
+pub use scanner::{WallpaperEntry, WallpaperFolder};
+pub use state::WallpaperState;
+
+#[derive(Debug)]
+pub enum PickerCommand {
+    RefreshFolders,
+    LoadFolder { generation: u64, folder: PathBuf },
+    ApplyWallpaper { path: PathBuf, report_error: bool },
+}
+
+#[derive(Debug)]
+pub enum PickerEvent {
+    FoldersLoaded {
+        pictures_dir: Option<PathBuf>,
+        folders: Vec<WallpaperFolder>,
+    },
+    FolderImagesLoaded {
+        generation: u64,
+        folder: PathBuf,
+        entries: Vec<WallpaperEntry>,
+    },
+    ThumbnailReady {
+        generation: u64,
+        path: PathBuf,
+        thumb_path: PathBuf,
+    },
+    WallpaperApplied {
+        path: PathBuf,
+    },
+    ApplyError {
+        message: String,
+    },
+}
+
+pub struct WorkerHandle {
+    pub cmd_tx: Sender<PickerCommand>,
+    pub current_gen: Arc<AtomicU64>,
+}
+
+pub fn spawn_worker() -> (WorkerHandle, Receiver<PickerEvent>) {
+    let (cmd_tx, cmd_rx) = async_channel::unbounded();
+    let (ev_tx, ev_rx) = async_channel::unbounded();
+    let current_gen = Arc::new(AtomicU64::new(0));
+    let worker_gen = Arc::clone(&current_gen);
+
+    let result = thread::Builder::new()
+        .name("wallpaper-worker".into())
+        .spawn(move || run_worker(cmd_rx, ev_tx, worker_gen));
+
+    if let Err(err) = result {
+        eprintln!("ashell: failed to spawn wallpaper worker: {err}");
+    }
+
+    (
+        WorkerHandle {
+            cmd_tx,
+            current_gen,
+        },
+        ev_rx,
+    )
+}
+
+fn run_worker(
+    cmd_rx: Receiver<PickerCommand>,
+    ev_tx: Sender<PickerEvent>,
+    current_gen: Arc<AtomicU64>,
+) {
+    let cache_root = scanner::cache_dir();
+
+    while let Ok(cmd) = cmd_rx.recv_blocking() {
+        let mut pending = Some(cmd);
+        while let Some(current_cmd) = pending.take() {
+            match current_cmd {
+                PickerCommand::RefreshFolders => {
+                    let pics = scanner::pictures_dir();
+                    let folders = pics
+                        .as_deref()
+                        .map(scanner::scan_folders)
+                        .unwrap_or_default();
+                    if ev_tx
+                        .send_blocking(PickerEvent::FoldersLoaded {
+                            pictures_dir: pics,
+                            folders,
+                        })
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+                PickerCommand::LoadFolder { generation, folder } => {
+                    if current_gen.load(Ordering::Relaxed) != generation {
+                        continue;
+                    }
+
+                    let entries = scanner::scan_images(&folder);
+                    if ev_tx
+                        .send_blocking(PickerEvent::FolderImagesLoaded {
+                            generation,
+                            folder,
+                            entries: entries.clone(),
+                        })
+                        .is_err()
+                    {
+                        return;
+                    }
+
+                    let Some(cache_root) = cache_root.as_deref() else {
+                        continue;
+                    };
+
+                    // First pass: emit cached thumbnails immediately so repeated opens feel instant.
+                    let mut uncached = Vec::new();
+                    for entry in &entries {
+                        if current_gen.load(Ordering::Relaxed) != generation {
+                            break;
+                        }
+                        if let Some(thumb_path) =
+                            scanner::existing_thumbnail(cache_root, &entry.path)
+                        {
+                            if ev_tx
+                                .send_blocking(PickerEvent::ThumbnailReady {
+                                    generation,
+                                    path: entry.path.clone(),
+                                    thumb_path,
+                                })
+                                .is_err()
+                            {
+                                return;
+                            }
+                        } else {
+                            uncached.push(entry);
+                        }
+                    }
+
+                    // Second pass: generate missing thumbnails lazily; abort immediately if superseded.
+                    for entry in uncached {
+                        if current_gen.load(Ordering::Relaxed) != generation {
+                            break;
+                        }
+                        if let Ok(next_cmd) = cmd_rx.try_recv() {
+                            pending = Some(next_cmd);
+                            break;
+                        }
+
+                        match scanner::ensure_thumbnail(cache_root, &entry.path) {
+                            Ok(thumb_path) => {
+                                if current_gen.load(Ordering::Relaxed) != generation {
+                                    break;
+                                }
+                                if ev_tx
+                                    .send_blocking(PickerEvent::ThumbnailReady {
+                                        generation,
+                                        path: entry.path.clone(),
+                                        thumb_path,
+                                    })
+                                    .is_err()
+                                {
+                                    return;
+                                }
+                            }
+                            Err(err) => {
+                                eprintln!("ashell: {err}");
+                            }
+                        }
+                    }
+                }
+                PickerCommand::ApplyWallpaper { path, report_error } => {
+                    match backend::apply_wallpaper(&path) {
+                        Ok(()) => {
+                            if ev_tx
+                                .send_blocking(PickerEvent::WallpaperApplied { path })
+                                .is_err()
+                            {
+                                return;
+                            }
+                        }
+                        Err(message) => {
+                            eprintln!("ashell: gagal mengganti wallpaper: {message}");
+                            if report_error
+                                && ev_tx
+                                    .send_blocking(PickerEvent::ApplyError { message })
+                                    .is_err()
+                            {
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
