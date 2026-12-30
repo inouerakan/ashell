@@ -473,6 +473,11 @@ fn compile_element(el: &ElementNode, ctx: &CompileCtx) -> Option<gtk4::Widget> {
         }
         "centerbox" => {
             let cb = gtk4::CenterBox::new();
+            let orientation = match el.static_attr("orientation").unwrap_or("horizontal") {
+                "vertical" => gtk4::Orientation::Vertical,
+                _ => gtk4::Orientation::Horizontal,
+            };
+            cb.set_orientation(orientation);
             let mut positional_idx = 0usize;
             for ch in &el.children {
                 let slot = match ch {
@@ -634,6 +639,23 @@ fn append_children_to_box(bx: &gtk4::Box, children: &[TemplateNode], ctx: &Compi
             }
         }
     }
+}
+
+thread_local! {
+    static LAST_CLICKED_WIDGET: RefCell<Option<glib::WeakRef<gtk4::Widget>>> =
+        const { RefCell::new(None) };
+}
+
+/// Returns the most recently clicked declarative widget (still alive and mapped),
+/// used by actions like `tray.menu(id)` to anchor popovers next to the clicked icon.
+pub fn last_clicked_widget() -> Option<gtk4::Widget> {
+    LAST_CLICKED_WIDGET.with(|slot| slot.borrow().as_ref().and_then(|w| w.upgrade()))
+}
+
+fn record_clicked_widget(widget: &gtk4::Widget) {
+    LAST_CLICKED_WIDGET.with(|slot| {
+        *slot.borrow_mut() = Some(widget.downgrade());
+    });
 }
 
 fn compile_overlay(el: &ElementNode, ctx: &CompileCtx) -> gtk4::Widget {
@@ -913,7 +935,8 @@ fn compile_button(el: &ElementNode, ctx: &CompileCtx) -> gtk4::Widget {
             let bus = ctx.bus.clone();
             let locals = ctx.snapshot_locals();
             let expr_c = expr.clone();
-            btn.connect_clicked(move |_| {
+            btn.connect_clicked(move |b| {
+                record_clicked_widget(b.upcast_ref());
                 let scope = scope_from_locals(&locals);
                 if let Err(err) = expr_c.exec(&bus, &scope) {
                     eprintln!("ashell: on:click error: {err}");
@@ -1488,7 +1511,11 @@ fn attach_click(widget: &gtk4::Widget, button: u32, expr: Expr, ctx: &CompileCtx
     let gesture = gtk4::GestureClick::builder().button(button).build();
     let bus = ctx.bus.clone();
     let locals = ctx.snapshot_locals();
+    let weak_w = widget.downgrade();
     gesture.connect_released(move |_, _, _, _| {
+        if let Some(w) = weak_w.upgrade() {
+            record_clicked_widget(&w);
+        }
         let scope = scope_from_locals(&locals);
         if let Err(err) = expr.exec(&bus, &scope) {
             eprintln!("ashell: pointer click error: {err}");

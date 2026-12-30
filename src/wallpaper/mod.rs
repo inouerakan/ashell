@@ -9,13 +9,13 @@ use std::thread;
 
 use async_channel::{Receiver, Sender};
 
-use crate::config::WallpaperConfig;
+use crate::config::WallpaperPanelConfig;
 pub use scanner::{WallpaperEntry, WallpaperFolder};
 pub use state::WallpaperState;
 
 #[derive(Debug)]
 pub enum PickerCommand {
-    UpdateConfig(WallpaperConfig),
+    UpdateConfig(WallpaperPanelConfig),
     RefreshFolders { generation: u64 },
     LoadFolder { generation: u64, folder: PathBuf },
     ApplyWallpaper { path: PathBuf, report_error: bool },
@@ -51,25 +51,51 @@ pub struct WorkerHandle {
     pub current_gen: Arc<AtomicU64>,
 }
 
-pub fn spawn_worker(initial_config: WallpaperConfig) -> (WorkerHandle, Receiver<PickerEvent>) {
+/// Lazy starter handle created alongside [`WorkerHandle`] so `wallpaper-worker` is only
+/// spawned when `ServiceManager` activates [`crate::services::ServiceKind::Wallpaper`].
+pub struct LazyWallpaperWorker {
+    cmd_rx: Receiver<PickerCommand>,
+    ev_tx: Sender<PickerEvent>,
+    current_gen: Arc<AtomicU64>,
+    initial_config: WallpaperPanelConfig,
+}
+
+impl LazyWallpaperWorker {
+    pub fn start(self) {
+        let result = thread::Builder::new()
+            .name("wallpaper-worker".into())
+            .spawn(move || {
+                run_worker(
+                    self.cmd_rx,
+                    self.ev_tx,
+                    self.current_gen,
+                    self.initial_config,
+                );
+            });
+        if let Err(err) = result {
+            eprintln!("ashell: failed to spawn wallpaper worker: {err}");
+        }
+    }
+}
+
+pub fn create_worker_lazy(
+    initial_config: WallpaperPanelConfig,
+) -> (WorkerHandle, LazyWallpaperWorker, Receiver<PickerEvent>) {
     let (cmd_tx, cmd_rx) = async_channel::unbounded();
     let (ev_tx, ev_rx) = async_channel::unbounded();
     let current_gen = Arc::new(AtomicU64::new(0));
-    let worker_gen = Arc::clone(&current_gen);
-
-    let result = thread::Builder::new()
-        .name("wallpaper-worker".into())
-        .spawn(move || run_worker(cmd_rx, ev_tx, worker_gen, initial_config));
-
-    if let Err(err) = result {
-        eprintln!("ashell: failed to spawn wallpaper worker: {err}");
-    }
-
+    let lazy = LazyWallpaperWorker {
+        cmd_rx,
+        ev_tx,
+        current_gen: Arc::clone(&current_gen),
+        initial_config,
+    };
     (
         WorkerHandle {
             cmd_tx,
             current_gen,
         },
+        lazy,
         ev_rx,
     )
 }
@@ -78,7 +104,7 @@ fn run_worker(
     cmd_rx: Receiver<PickerCommand>,
     ev_tx: Sender<PickerEvent>,
     current_gen: Arc<AtomicU64>,
-    mut config: WallpaperConfig,
+    mut config: WallpaperPanelConfig,
 ) {
     let cache_root = scanner::cache_dir();
 
@@ -98,7 +124,7 @@ fn run_worker(
                         .or_else(scanner::pictures_dir);
                     let folders = pics
                         .as_deref()
-                        .map(|root| scanner::scan_folders(root, &config.exclude_folders))
+                        .map(|root| scanner::scan_folders(root, &config.excluded_folders))
                         .unwrap_or_default();
                     if current_gen.load(Ordering::Relaxed) != generation {
                         continue;
@@ -194,9 +220,9 @@ fn run_worker(
                 PickerCommand::ApplyWallpaper { path, report_error } => {
                     match backend::apply_wallpaper(
                         &path,
-                        &config.transition_type,
-                        config.transition_duration,
-                        config.transition_fps,
+                        &config.awww_transition_type,
+                        config.awww_transition_duration,
+                        config.awww_transition_fps,
                     ) {
                         Ok(()) => {
                             if ev_tx

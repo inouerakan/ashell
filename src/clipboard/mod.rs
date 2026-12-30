@@ -15,13 +15,47 @@ pub use types::{ClipboardCommand, ClipboardContent, ClipboardEntry, ClipboardEve
 const MONITOR_RETRY_INITIAL: Duration = Duration::from_millis(500);
 const MONITOR_RETRY_MAX: Duration = Duration::from_secs(5);
 
+type ClipboardLazyState = (Receiver<ClipboardCommand>, Sender<ClipboardEvent>, usize);
+
 pub struct ClipboardHandle {
     pub cmd_tx: Sender<ClipboardCommand>,
     stopping: Arc<AtomicBool>,
     monitor_child: Arc<Mutex<Option<Child>>>,
+    started: AtomicBool,
+    lazy_state: Mutex<Option<ClipboardLazyState>>,
 }
 
 impl ClipboardHandle {
+    /// Spawns `clipboard-worker` and `clipboard-monitor` once on demand.
+    pub fn start(&self) {
+        if self.started.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let Some((cmd_rx, ev_tx, initial_max_entries)) =
+            self.lazy_state.lock().ok().and_then(|mut g| g.take())
+        else {
+            return;
+        };
+
+        let worker_tx = ev_tx.clone();
+        if let Err(err) = thread::Builder::new()
+            .name("clipboard-worker".into())
+            .spawn(move || run_worker(cmd_rx, worker_tx, initial_max_entries))
+        {
+            eprintln!("ashell: gagal spawn clipboard-worker: {err}");
+        }
+
+        let mon_cmd_tx = self.cmd_tx.clone();
+        let mon_stop = Arc::clone(&self.stopping);
+        let mon_child = Arc::clone(&self.monitor_child);
+        if let Err(err) = thread::Builder::new()
+            .name("clipboard-monitor".into())
+            .spawn(move || run_monitor(mon_cmd_tx, mon_stop, mon_child))
+        {
+            eprintln!("ashell: gagal spawn clipboard-monitor: {err}");
+        }
+    }
+
     /// Terminates the `wl-paste --watch` child process cleanly to avoid orphaned/zombie processes.
     pub fn shutdown(&self) {
         self.stopping.store(true, Ordering::SeqCst);
@@ -35,35 +69,17 @@ impl Drop for ClipboardHandle {
     }
 }
 
-pub fn spawn_clipboard(initial_max_entries: usize) -> (ClipboardHandle, Receiver<ClipboardEvent>) {
+/// Allocates the clipboard handle and channel without spawning threads or `wl-paste --watch`.
+pub fn create_clipboard_lazy(initial_max_entries: usize) -> (ClipboardHandle, Receiver<ClipboardEvent>) {
     let (cmd_tx, cmd_rx) = async_channel::unbounded();
     let (ev_tx, ev_rx) = async_channel::unbounded();
-    let stopping = Arc::new(AtomicBool::new(false));
-    let monitor_child = Arc::new(Mutex::new(None));
-
-    let worker_tx = ev_tx.clone();
-    if let Err(err) = thread::Builder::new()
-        .name("clipboard-worker".into())
-        .spawn(move || run_worker(cmd_rx, worker_tx, initial_max_entries))
-    {
-        eprintln!("ashell: gagal spawn clipboard-worker: {err}");
-    }
-
-    let mon_cmd_tx = cmd_tx.clone();
-    let mon_stop = Arc::clone(&stopping);
-    let mon_child = Arc::clone(&monitor_child);
-    if let Err(err) = thread::Builder::new()
-        .name("clipboard-monitor".into())
-        .spawn(move || run_monitor(mon_cmd_tx, mon_stop, mon_child))
-    {
-        eprintln!("ashell: gagal spawn clipboard-monitor: {err}");
-    }
-
     (
         ClipboardHandle {
             cmd_tx,
-            stopping,
-            monitor_child,
+            stopping: Arc::new(AtomicBool::new(false)),
+            monitor_child: Arc::new(Mutex::new(None)),
+            started: AtomicBool::new(false),
+            lazy_state: Mutex::new(Some((cmd_rx, ev_tx, initial_max_entries))),
         },
         ev_rx,
     )

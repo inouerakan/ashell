@@ -233,12 +233,13 @@ impl Default for WorkspaceIndicatorConfig {
 }
 
 /// Configuration for staggered Bento card entrance cascades.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StaggerConfig {
     pub enabled: bool,
     pub delay_ms: u32,
     pub max_items: usize,
+    pub offset_y_px: f32,
 }
 
 impl Default for StaggerConfig {
@@ -247,6 +248,7 @@ impl Default for StaggerConfig {
             enabled: true,
             delay_ms: 22,
             max_items: 8,
+            offset_y_px: 10.0,
         }
     }
 }
@@ -305,6 +307,10 @@ impl AnimationsConfig {
         self.workspace_indicator.stretch = self.workspace_indicator.stretch.clamp(0.0, 0.45);
         self.stagger.delay_ms = self.stagger.delay_ms.clamp(0, 120);
         self.stagger.max_items = self.stagger.max_items.clamp(0, 24);
+        if !self.stagger.offset_y_px.is_finite() {
+            self.stagger.offset_y_px = 10.0;
+        }
+        self.stagger.offset_y_px = self.stagger.offset_y_px.clamp(0.0, 64.0);
 
         // Ensure built-in spring presets always exist while respecting user overrides.
         self.spring_presets
@@ -338,7 +344,7 @@ impl AnimationsConfig {
         let open = AnimTransformSpec {
             motion: AnimMotion::Spring(self.resolve_spring(Some("snappy"), SpringParams::snappy())),
             from_tx: 0.0,
-            from_ty: 10.0,
+            from_ty: self.stagger.offset_y_px,
             slide_edge: None,
             from_scale_x: 0.98,
             from_scale_y: 0.98,
@@ -400,6 +406,9 @@ impl AnimationsConfig {
 
     /// Resolves open/close animation for notification toasts sliding in from their screen edge.
     pub fn resolve_toast(&self, from_right: bool, from_bottom: bool) -> ResolvedPanelAnim {
+        if self.panels.contains_key("toasts") {
+            return self.resolve_panel("toasts", from_bottom, if from_right { 1.0 } else { 0.0 });
+        }
         if self.panels.contains_key("toast") {
             return self.resolve_panel("toast", from_bottom, if from_right { 1.0 } else { 0.0 });
         }

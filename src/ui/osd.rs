@@ -7,7 +7,7 @@ use gtk4::prelude::*;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
 use crate::anim::AnimBox;
-use crate::config::{BarPosition, Config};
+use crate::config::{Config, PanelAnchor};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OsdKind {
@@ -26,6 +26,7 @@ struct OsdInner {
     pct_label: gtk4::Label,
     hide_source: Option<glib::SourceId>,
     enabled: bool,
+    suppressed: bool,
     timeout_ms: u32,
     is_shown: bool,
 }
@@ -141,6 +142,7 @@ impl OsdWindow {
             pct_label,
             hide_source: None,
             enabled: true,
+            suppressed: false,
             timeout_ms: 1500,
             is_shown: false,
         }));
@@ -165,44 +167,131 @@ impl OsdWindow {
         Self { inner }
     }
 
-    pub fn apply_config(&self, config: &Config) {
-        let (window, anim_box, pill) = {
+    pub fn set_suppressed(&self, suppressed: bool) {
+        let win = {
             let mut guard = self.inner.borrow_mut();
-            guard.enabled = config.osd.enabled;
-            guard.timeout_ms = config.osd.timeout_ms;
+            guard.suppressed = suppressed;
+            if suppressed {
+                guard.is_shown = false;
+                if let Some(src) = guard.hide_source.take() {
+                    src.remove();
+                }
+            }
+            suppressed.then(|| guard.window.clone())
+        };
+        if let Some(w) = win {
+            w.set_visible(false);
+        }
+    }
+
+    pub fn apply_config(&self, config: &Config) {
+        let osd = &config.panels.osd;
+        let (window, anim_box, pill, pct_label) = {
+            let mut guard = self.inner.borrow_mut();
+            guard.enabled = osd.enabled;
+            guard.timeout_ms = osd.timeout_ms;
             (
                 guard.window.clone(),
                 guard.anim_box.clone(),
                 guard.pill.clone(),
+                guard.pct_label.clone(),
             )
         };
-        pill.set_width_request(config.osd.width);
-        let at_bottom = config.osd.position == BarPosition::Bottom;
+        pill.set_width_request(osd.width_px);
+        pill.set_height_request(osd.height_px);
+        pct_label.set_visible(osd.show_percentage);
+        let at_bottom = osd.anchor.is_bottom();
         anim_box.set_panel_anim(config.animations.resolve_osd(at_bottom));
-        match config.osd.position {
-            BarPosition::Top => {
+
+        window.set_anchor(Edge::Top, false);
+        window.set_anchor(Edge::Bottom, false);
+        window.set_anchor(Edge::Left, false);
+        window.set_anchor(Edge::Right, false);
+        window.set_margin(Edge::Top, 0);
+        window.set_margin(Edge::Bottom, 0);
+        window.set_margin(Edge::Left, 0);
+        window.set_margin(Edge::Right, 0);
+
+        match osd.anchor {
+            PanelAnchor::TopLeft => {
                 window.set_anchor(Edge::Top, true);
-                window.set_anchor(Edge::Bottom, false);
-                window.set_margin(Edge::Top, config.osd.margin);
-                window.set_margin(Edge::Bottom, 0);
-                anim_box.set_valign(gtk4::Align::Start);
+                window.set_anchor(Edge::Left, true);
+                window.set_margin(Edge::Top, osd.margin_px);
+                window.set_margin(Edge::Left, osd.margin_px);
             }
-            BarPosition::Bottom => {
-                window.set_anchor(Edge::Top, false);
+            PanelAnchor::TopCenter => {
+                window.set_anchor(Edge::Top, true);
+                window.set_margin(Edge::Top, osd.margin_px);
+            }
+            PanelAnchor::TopRight => {
+                window.set_anchor(Edge::Top, true);
+                window.set_anchor(Edge::Right, true);
+                window.set_margin(Edge::Top, osd.margin_px);
+                window.set_margin(Edge::Right, osd.margin_px);
+            }
+            PanelAnchor::BottomLeft => {
                 window.set_anchor(Edge::Bottom, true);
-                window.set_margin(Edge::Top, 0);
-                window.set_margin(Edge::Bottom, config.osd.margin);
-                anim_box.set_valign(gtk4::Align::End);
+                window.set_anchor(Edge::Left, true);
+                window.set_margin(Edge::Bottom, osd.margin_px);
+                window.set_margin(Edge::Left, osd.margin_px);
             }
+            PanelAnchor::BottomCenter => {
+                window.set_anchor(Edge::Bottom, true);
+                window.set_margin(Edge::Bottom, osd.margin_px);
+            }
+            PanelAnchor::BottomRight => {
+                window.set_anchor(Edge::Bottom, true);
+                window.set_anchor(Edge::Right, true);
+                window.set_margin(Edge::Bottom, osd.margin_px);
+                window.set_margin(Edge::Right, osd.margin_px);
+            }
+            PanelAnchor::LeftTop => {
+                window.set_anchor(Edge::Left, true);
+                window.set_anchor(Edge::Top, true);
+                window.set_margin(Edge::Left, osd.margin_px);
+                window.set_margin(Edge::Top, osd.margin_px);
+            }
+            PanelAnchor::LeftCenter => {
+                window.set_anchor(Edge::Left, true);
+                window.set_margin(Edge::Left, osd.margin_px);
+            }
+            PanelAnchor::LeftBottom => {
+                window.set_anchor(Edge::Left, true);
+                window.set_anchor(Edge::Bottom, true);
+                window.set_margin(Edge::Left, osd.margin_px);
+                window.set_margin(Edge::Bottom, osd.margin_px);
+            }
+            PanelAnchor::RightTop => {
+                window.set_anchor(Edge::Right, true);
+                window.set_anchor(Edge::Top, true);
+                window.set_margin(Edge::Right, osd.margin_px);
+                window.set_margin(Edge::Top, osd.margin_px);
+            }
+            PanelAnchor::RightCenter => {
+                window.set_anchor(Edge::Right, true);
+                window.set_margin(Edge::Right, osd.margin_px);
+            }
+            PanelAnchor::RightBottom => {
+                window.set_anchor(Edge::Right, true);
+                window.set_anchor(Edge::Bottom, true);
+                window.set_margin(Edge::Right, osd.margin_px);
+                window.set_margin(Edge::Bottom, osd.margin_px);
+            }
+            PanelAnchor::Center => {}
         }
-        if !config.osd.enabled {
+        anim_box.set_valign(osd.anchor.valign());
+        anim_box.set_halign(osd.anchor.halign());
+        if !osd.enabled {
             window.set_visible(false);
         }
     }
 
     pub fn show(&self, kind: OsdKind, percent: u8, muted: bool) {
-        if !self.inner.borrow().enabled {
-            return;
+        {
+            let guard = self.inner.borrow();
+            if !guard.enabled || guard.suppressed {
+                return;
+            }
         }
         let pct = percent.min(100);
         let (icon_name, title_text, value_text, fraction, accent_class) = match kind {

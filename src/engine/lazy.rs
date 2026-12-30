@@ -18,8 +18,10 @@ pub struct RequiredServices {
     pub bluetooth: bool,
     pub power: bool,
     pub media: bool,
+    pub clipboard: bool,
     pub notifications: bool,
     pub tray: bool,
+    pub wallpaper: bool,
 }
 
 /// Complete static dependency analysis across all expanded declarative templates.
@@ -48,8 +50,10 @@ impl ServicePlan {
             bluetooth: plan.is_needed("bluetooth"),
             power: plan.is_needed("power"),
             media: plan.is_needed("media"),
+            clipboard: plan.is_needed("clipboard"),
             notifications: plan.is_needed("notifications"),
             tray: plan.is_needed("tray"),
+            wallpaper: plan.is_needed("wallpaper"),
         };
         plan
     }

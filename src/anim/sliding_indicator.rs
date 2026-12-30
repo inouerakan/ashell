@@ -167,56 +167,16 @@ mod imp {
             self.parent_size_allocate(width, height, baseline);
 
             // Keep pill aligned after layout changes (e.g. window resize or new workspace button).
-            let target = self
-                .state
-                .try_borrow()
-                .ok()
-                .and_then(|s| s.target_widget.as_ref().and_then(|w| w.upgrade()));
-            if let Some(btn) = target
-                && let Some(bounds) = btn.compute_bounds(&*self.obj())
-            {
-                let needs_tick = {
-                    let Ok(mut state) = self.state.try_borrow_mut() else {
-                        return;
-                    };
-                    if !state.enabled {
-                        false
-                    } else if !state.initialized {
-                        state.snap_rect(
-                            f64::from(bounds.x()),
-                            f64::from(bounds.y()),
-                            f64::from(bounds.width()),
-                            f64::from(bounds.height()),
-                        );
-                        false
-                    } else if state.is_settled() {
-                        // Gently keep settled pill aligned without jittering on tiny layout shifts.
-                        let dx = (state.x.value() - f64::from(bounds.x())).abs();
-                        let dw = (state.w.value() - f64::from(bounds.width())).abs();
-                        if dx > 0.5 || dw > 0.5 {
-                            state.snap_rect(
-                                f64::from(bounds.x()),
-                                f64::from(bounds.y()),
-                                f64::from(bounds.width()),
-                                f64::from(bounds.height()),
-                            );
-                        }
-                        false
-                    } else {
-                        state.x.set_target(f64::from(bounds.x()));
-                        state.y.set_target(f64::from(bounds.y()));
-                        state.w.set_target(f64::from(bounds.width()));
-                        state.h.set_target(f64::from(bounds.height()));
-                        state.tick_id.is_none()
-                    }
-                };
-                if needs_tick {
-                    self.obj().start_tick_loop();
-                }
+            if self.sync_target_bounds(true) {
+                self.obj().start_tick_loop();
             }
         }
 
         fn snapshot(&self, snapshot: &gtk4::Snapshot) {
+            // Re-verify target bounds right before painting so class-driven width changes
+            // (e.g. focused workspace growing to `active_width_px`) never leave the pill off-center.
+            self.sync_target_bounds(false);
+
             let draw_pill = {
                 let Ok(state) = self.state.try_borrow() else {
                     return;
@@ -228,9 +188,13 @@ mod imp {
                         state.x.velocity(),
                         state.max_stretch,
                     );
-                    let dy = state.y.value() as f32;
-                    let dh = (state.h.value() as f32).max(1.0);
-                    Some((dx, dy, dw, dh, state.corner_radius_cap))
+                    let (dy, dh) = apply_velocity_stretch(
+                        state.y.value(),
+                        state.h.value(),
+                        state.y.velocity(),
+                        state.max_stretch,
+                    );
+                    Some((dx, dy, dw.max(1.0), dh.max(1.0), state.corner_radius_cap))
                 } else {
                     None
                 }
@@ -253,6 +217,60 @@ mod imp {
             // 2. Paint the buttons strip cleanly on top.
             if let Some(child) = self.child.borrow().as_ref() {
                 self.obj().snapshot_child(child, snapshot);
+            }
+        }
+    }
+
+    impl SlidingIndicator {
+        fn sync_target_bounds(&self, allow_start_tick: bool) -> bool {
+            let target = self
+                .state
+                .try_borrow()
+                .ok()
+                .and_then(|s| s.target_widget.as_ref().and_then(|w| w.upgrade()));
+            let Some(btn) = target else {
+                return false;
+            };
+            let Some(bounds) = btn.compute_bounds(&*self.obj()) else {
+                return false;
+            };
+            let bx = f64::from(bounds.x());
+            let by = f64::from(bounds.y());
+            let bw = f64::from(bounds.width());
+            let bh = f64::from(bounds.height());
+            if bw <= 0.5 || bh <= 0.5 {
+                return false;
+            }
+            let Ok(mut state) = self.state.try_borrow_mut() else {
+                return false;
+            };
+            if !state.enabled {
+                return false;
+            }
+            if !state.initialized {
+                state.snap_rect(bx, by, bw, bh);
+                return false;
+            }
+            if state.is_settled() {
+                let dx = (state.x.value() - bx).abs();
+                let dy = (state.y.value() - by).abs();
+                let dw = (state.w.value() - bw).abs();
+                let dh = (state.h.value() - bh).abs();
+                if dx > 0.25 || dy > 0.25 || dw > 0.25 || dh > 0.25 {
+                    state.snap_rect(bx, by, bw, bh);
+                }
+                false
+            } else {
+                state.x.set_target(bx);
+                state.y.set_target(by);
+                state.w.set_target(bw);
+                state.h.set_target(bh);
+                if state.tick_id.is_none() && !allow_start_tick {
+                    state.snap_rect(bx, by, bw, bh);
+                    false
+                } else {
+                    state.tick_id.is_none()
+                }
             }
         }
     }
@@ -480,6 +498,14 @@ mod tests {
         let (xl, wl) = apply_velocity_stretch(40.0, 30.0, -2000.0, 0.16);
         assert!((wl - 34.8).abs() < 1e-3, "wl={wl}");
         assert!(xl < 40.0);
+
+        // Vertical axis uses the exact same stretch formula (velocity_y for side bars)
+        let (yd, hd) = apply_velocity_stretch(20.0, 28.0, 2000.0, 0.16);
+        assert!((hd - (28.0 * 1.16)).abs() < 1e-3, "hd={hd}");
+        assert!(yd < 20.0, "moving down should trail top edge, got {yd}");
+        let (yu, hu) = apply_velocity_stretch(20.0, 28.0, -2000.0, 0.16);
+        assert!((hu - (28.0 * 1.16)).abs() < 1e-3, "hu={hu}");
+        assert!(yu < 20.0);
     }
 
     #[test]

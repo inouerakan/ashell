@@ -74,6 +74,7 @@ struct BrightnessInner {
     state: BrightnessState,
     in_flight: bool,
     pending_raw: Option<u32>,
+    started: bool,
     _monitor: Option<gio::FileMonitor>,
     on_change: Rc<dyn Fn(&BrightnessState)>,
 }
@@ -86,27 +87,48 @@ pub struct BrightnessController {
 }
 
 impl BrightnessController {
-    pub fn new(on_change: impl Fn(&BrightnessState) + 'static) -> Self {
+    pub fn new_lazy(on_change: impl Fn(&BrightnessState) + 'static) -> Self {
         let on_change: Rc<dyn Fn(&BrightnessState)> = Rc::new(on_change);
+        let inner = Rc::new(RefCell::new(BrightnessInner {
+            device: None,
+            state: BrightnessState::default(),
+            in_flight: false,
+            pending_raw: None,
+            started: false,
+            _monitor: None,
+            on_change,
+        }));
+        Self { inner }
+    }
+
+    /// Probes sysfs backlight and attaches `gio::FileMonitor` once on demand.
+    pub fn start(&self) {
+        let on_change = {
+            let mut guard = self.inner.borrow_mut();
+            if guard.started {
+                return;
+            }
+            guard.started = true;
+            Rc::clone(&guard.on_change)
+        };
+
         let device = detect_backlight_device();
         let state = match &device {
             Some((name, dir)) => read_state(name, dir),
             None => BrightnessState::default(),
         };
-
-        let inner = Rc::new(RefCell::new(BrightnessInner {
-            device: device.clone(),
-            state: state.clone(),
-            in_flight: false,
-            pending_raw: None,
-            _monitor: None,
-            on_change: Rc::clone(&on_change),
-        }));
+        {
+            let mut guard = self.inner.borrow_mut();
+            guard.device = device.clone();
+            guard.state = state.clone();
+        }
 
         if let Some((name, dir)) = device {
             let file = gio::File::for_path(dir.join("brightness"));
-            if let Ok(monitor) = file.monitor_file(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE) {
-                let inner_weak = Rc::downgrade(&inner);
+            if let Ok(monitor) =
+                file.monitor_file(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE)
+            {
+                let inner_weak = Rc::downgrade(&self.inner);
                 let name_cb = name.clone();
                 let dir_cb = dir.clone();
                 monitor.connect_changed(move |_, _, _, event| {
@@ -132,15 +154,13 @@ impl BrightnessController {
                     };
                     cb(&new_state);
                 });
-                inner.borrow_mut()._monitor = Some(monitor);
+                self.inner.borrow_mut()._monitor = Some(monitor);
             }
         }
 
         if state.available {
             on_change(&state);
         }
-
-        Self { inner }
     }
 
     pub fn state(&self) -> BrightnessState {

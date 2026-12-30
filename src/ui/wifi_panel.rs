@@ -65,6 +65,12 @@ struct WifiPanelInner {
     current_gen: std::sync::Arc<std::sync::atomic::AtomicU64>,
     active_gen: u64,
     auto_rescan_on_open: bool,
+    show_hero_card: bool,
+    show_signal_percent: bool,
+    show_security_badge: bool,
+    show_saved_badge: bool,
+    close_on_backdrop_click: bool,
+    close_on_escape: bool,
     cleanup_source: Option<glib::SourceId>,
     is_open: bool,
     on_open_changed: Rc<dyn Fn(bool)>,
@@ -248,6 +254,12 @@ impl WifiPanel {
             current_gen: std::sync::Arc::clone(&handle.current_gen),
             active_gen: 0,
             auto_rescan_on_open: false,
+            show_hero_card: true,
+            show_signal_percent: true,
+            show_security_badge: true,
+            show_saved_badge: true,
+            close_on_backdrop_click: true,
+            close_on_escape: true,
             cleanup_source: None,
             is_open: false,
             on_open_changed: Rc::new(on_open_changed),
@@ -323,6 +335,9 @@ impl WifiPanel {
         let card_ref = card.clone();
         let backdrop_ref = backdrop.clone();
         click_outside.connect_pressed(move |_, _, x, y| {
+            if !panel_for_backdrop.inner.borrow().close_on_backdrop_click {
+                return;
+            }
             let inside_card = card_ref
                 .compute_bounds(&backdrop_ref)
                 .is_some_and(|bounds| bounds.contains_point(&graphene::Point::new(x as f32, y as f32)));
@@ -338,6 +353,9 @@ impl WifiPanel {
         key_ctrl.connect_key_pressed(move |_, key, _, _| {
             if key == gdk::Key::Escape {
                 if !panel_for_key.collapse_password() {
+                    if !panel_for_key.inner.borrow().close_on_escape {
+                        return glib::Propagation::Proceed;
+                    }
                     panel_for_key.close();
                 }
                 glib::Propagation::Stop
@@ -351,29 +369,42 @@ impl WifiPanel {
     }
 
     pub fn apply_config(&self, config: &crate::config::Config) {
-        let (anim_box, card, list_scroll) = {
+        let w = &config.panels.wifi;
+        let common = &config.panels.common;
+        let (anim_box, card, hero_box, list_scroll) = {
             let mut guard = self.inner.borrow_mut();
-            guard.auto_rescan_on_open = config.wifi.auto_rescan_on_open;
+            guard.auto_rescan_on_open = w.auto_rescan_on_open;
+            guard.show_hero_card = w.show_hero_card;
+            guard.show_signal_percent = w.show_signal_percent;
+            guard.show_security_badge = w.show_security_badge;
+            guard.show_saved_badge = w.show_saved_badge;
+            guard.close_on_backdrop_click = common.close_on_backdrop_click;
+            guard.close_on_escape = common.close_on_escape;
             guard.anim_cfg = config.animations.clone();
             (
                 guard.anim_box.clone(),
                 guard.card.clone(),
+                guard.hero_box.clone(),
                 guard.list_scroll.clone(),
             )
         };
+        hero_box.set_visible(w.show_hero_card);
         let panel_anim = config.animations.resolve_panel(
             "wifi",
-            config.bar.position == BarPosition::Bottom,
-            0.85,
+            config.bar.position == BarPosition::Bottom || w.anchor.is_bottom(),
+            w.anchor.origin_x(),
         );
         crate::ui::apply_anim_overlay_layout(
             &anim_box,
             &card,
             config.bar.position,
-            config.wifi.panel_width,
+            w.anchor,
+            w.width_px,
+            common.edge_margin_px,
+            common.gap_from_bar_px,
             panel_anim,
         );
-        crate::ui::set_fixed_scroll_height(&list_scroll, config.wifi.list_height);
+        crate::ui::set_fixed_scroll_height(&list_scroll, w.max_list_height_px);
     }
 
     pub fn open(&self, _bar_height: i32) {
@@ -397,8 +428,6 @@ impl WifiPanel {
             )
         };
 
-        // Exclusive zone = 0 already positions this overlay flush beneath the top bar.
-        anim_box.set_margin_top(0);
         window.set_keyboard_mode(KeyboardMode::OnDemand);
         window.set_visible(true);
         on_open_changed(true);
@@ -839,6 +868,14 @@ impl WifiPanel {
             .css_classes(["wifi-row-ssid"])
             .build();
 
+        let (show_signal, show_sec, show_saved) = {
+            let inner = self.inner.borrow();
+            (
+                inner.show_signal_percent,
+                inner.show_security_badge,
+                inner.show_saved_badge,
+            )
+        };
         let sec_text = if net.is_secured() {
             net.security.as_str()
         } else {
@@ -847,10 +884,18 @@ impl WifiPanel {
         let meta_text = if is_connecting {
             "Connecting…".to_owned()
         } else {
-            format!("{sec_text} • {}%", net.signal)
+            let mut parts = Vec::new();
+            if show_sec {
+                parts.push(sec_text.to_owned());
+            }
+            if show_signal {
+                parts.push(format!("{}%", net.signal));
+            }
+            parts.join(" • ")
         };
         let meta_lbl = gtk4::Label::builder()
             .label(&meta_text)
+            .visible(!meta_text.is_empty())
             .hexpand(true)
             .halign(gtk4::Align::Start)
             .xalign(0.0)
@@ -865,14 +910,14 @@ impl WifiPanel {
         content.append(&signal_chip);
         content.append(&text_col);
 
-        if net.saved {
+        if net.saved && show_saved {
             let saved_badge = gtk4::Label::builder()
                 .label("Saved")
                 .valign(gtk4::Align::Center)
                 .css_classes(["wifi-saved-badge"])
                 .build();
             content.append(&saved_badge);
-        } else if net.is_secured() {
+        } else if net.is_secured() && show_sec {
             let lock_icon = gtk4::Image::builder()
                 .icon_name("changes-prevent-symbolic")
                 .pixel_size(14)

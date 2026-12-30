@@ -32,6 +32,10 @@ struct BluetoothPanelInner {
     state: BluetoothState,
     rendered_state: Option<BluetoothState>,
     auto_discover_on_open: bool,
+    show_battery_badge: bool,
+    hide_unnamed_devices: bool,
+    close_on_backdrop_click: bool,
+    close_on_escape: bool,
     cleanup_source: Option<glib::SourceId>,
     is_open: bool,
     on_open_changed: Rc<dyn Fn(bool)>,
@@ -253,6 +257,10 @@ impl BluetoothPanel {
             state: initial_state,
             rendered_state: None,
             auto_discover_on_open: true,
+            show_battery_badge: true,
+            hide_unnamed_devices: true,
+            close_on_backdrop_click: true,
+            close_on_escape: true,
             cleanup_source: None,
             is_open: false,
             on_open_changed: Rc::new(on_open_changed),
@@ -346,6 +354,9 @@ impl BluetoothPanel {
         let card_ref = card.clone();
         let backdrop_ref = backdrop.clone();
         click_outside.connect_pressed(move |_, _, x, y| {
+            if !panel_bg.inner.borrow().close_on_backdrop_click {
+                return;
+            }
             let inside = card_ref
                 .compute_bounds(&backdrop_ref)
                 .is_some_and(|b| b.contains_point(&graphene::Point::new(x as f32, y as f32)));
@@ -358,7 +369,7 @@ impl BluetoothPanel {
         let key_ctrl = gtk4::EventControllerKey::new();
         let panel_key = panel.clone();
         key_ctrl.connect_key_pressed(move |_, key, _, _| {
-            if key == gdk::Key::Escape {
+            if key == gdk::Key::Escape && panel_key.inner.borrow().close_on_escape {
                 panel_key.close();
                 glib::Propagation::Stop
             } else {
@@ -371,9 +382,16 @@ impl BluetoothPanel {
     }
 
     pub fn apply_config(&self, config: &Config) {
+        let bt = &config.panels.bluetooth;
+        let common = &config.panels.common;
         let (anim_box, card, list_scroll) = {
             let mut guard = self.inner.borrow_mut();
-            guard.auto_discover_on_open = config.bluetooth.auto_discover_on_open;
+            guard.auto_discover_on_open = bt.auto_discovery_on_open;
+            guard.show_battery_badge = bt.show_battery_badge;
+            guard.hide_unnamed_devices = bt.hide_unnamed_devices;
+            guard.close_on_backdrop_click = common.close_on_backdrop_click;
+            guard.close_on_escape = common.close_on_escape;
+            guard.rendered_state = None;
             (
                 guard.anim_box.clone(),
                 guard.card.clone(),
@@ -382,17 +400,20 @@ impl BluetoothPanel {
         };
         let panel_anim = config.animations.resolve_panel(
             "bluetooth",
-            config.bar.position == BarPosition::Bottom,
-            0.85,
+            config.bar.position == BarPosition::Bottom || bt.anchor.is_bottom(),
+            bt.anchor.origin_x(),
         );
         crate::ui::apply_anim_overlay_layout(
             &anim_box,
             &card,
             config.bar.position,
-            config.bluetooth.panel_width,
+            bt.anchor,
+            bt.width_px,
+            common.edge_margin_px,
+            common.gap_from_bar_px,
             panel_anim,
         );
-        crate::ui::set_fixed_scroll_height(&list_scroll, config.bluetooth.list_height);
+        crate::ui::set_fixed_scroll_height(&list_scroll, bt.max_list_height_px);
     }
 
     pub fn open(&self, _bar_height: i32) {
@@ -422,7 +443,6 @@ impl BluetoothPanel {
             ctrl.set_discovery(true);
         }
 
-        anim_box.set_margin_top(0);
         window.set_keyboard_mode(KeyboardMode::OnDemand);
         window.set_visible(true);
         on_open_changed(true);
@@ -559,7 +579,15 @@ impl BluetoothPanel {
             return;
         }
 
-        let remaining: Vec<&BluetoothDevice> = state.devices.iter().collect();
+        let (show_bat, hide_unnamed) = {
+            let guard = self.inner.borrow();
+            (guard.show_battery_badge, guard.hide_unnamed_devices)
+        };
+        let remaining: Vec<&BluetoothDevice> = state
+            .devices
+            .iter()
+            .filter(|d| !hide_unnamed || !d.name.trim().is_empty())
+            .collect();
         if remaining.is_empty() {
             let empty = gtk4::Label::builder()
                 .label("Memindai perangkat sekitar...")
@@ -570,13 +598,17 @@ impl BluetoothPanel {
         }
 
         for dev in remaining {
-            let row = build_device_row(dev, ctrl.clone());
+            let row = build_device_row(dev, ctrl.clone(), show_bat);
             list_box.append(&row);
         }
     }
 }
 
-fn build_device_row(dev: &BluetoothDevice, ctrl: BluetoothController) -> gtk4::Box {
+fn build_device_row(
+    dev: &BluetoothDevice,
+    ctrl: BluetoothController,
+    show_battery: bool,
+) -> gtk4::Box {
     let icon_chip = gtk4::Box::builder()
         .width_request(36)
         .height_request(36)
@@ -626,7 +658,7 @@ fn build_device_row(dev: &BluetoothDevice, ctrl: BluetoothController) -> gtk4::B
     } else {
         meta_parts.push("Tersedia".to_owned());
     }
-    if let Some(bat) = dev.battery {
+    if show_battery && let Some(bat) = dev.battery {
         meta_parts.push(format!("{bat}%"));
     }
     let meta_lbl = gtk4::Label::builder()

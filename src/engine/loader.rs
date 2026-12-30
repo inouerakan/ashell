@@ -258,7 +258,18 @@ impl DeclarativeHost {
 
     /// Atomically replaces the live compiled windows & `<source>` runners with a pre-validated
     /// [`LoadedBundle`] and updates preset directory watchers.
+    /// When `allow_sources` is `false` (untrusted third-party preset), visual widgets still render
+    /// while `<source>` command execution is safely skipped.
     pub fn apply_bundle(&self, bundle: LoadedBundle, extra_watch_dirs: Vec<PathBuf>) {
+        self.apply_bundle_with_trust(bundle, extra_watch_dirs, true);
+    }
+
+    pub fn apply_bundle_with_trust(
+        &self,
+        bundle: LoadedBundle,
+        extra_watch_dirs: Vec<PathBuf>,
+        allow_sources: bool,
+    ) {
         let (app, bus, anim_cfg) = {
             let guard = self.inner.borrow();
             (
@@ -272,7 +283,14 @@ impl DeclarativeHost {
         let new_runtime = if bundle.is_empty() {
             None
         } else {
-            new_sources.spawn_all(&bundle.sources, &bus);
+            if allow_sources {
+                new_sources.spawn_all(&bundle.sources, &bus);
+            } else if !bundle.sources.is_empty() {
+                eprintln!(
+                    "ashell: {} <source> diblokir (preset belum di-trust; jalankan `ashell preset trust <nama>`)",
+                    bundle.sources.len()
+                );
+            }
             let rt = compile_windows(&app, &bundle.expanded_nodes, &bus, &anim_cfg);
             let mut ns: Vec<&str> = bundle
                 .service_plan

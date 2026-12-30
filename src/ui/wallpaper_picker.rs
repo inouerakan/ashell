@@ -62,6 +62,7 @@ struct PickerInner {
     card: gtk4::Box,
     meta_label: gtk4::Label,
     error_label: gtk4::Label,
+    folder_scroll: gtk4::ScrolledWindow,
     folder_indicator: SlidingIndicator,
     folder_box: gtk4::Box,
     folder_buttons: HashMap<PathBuf, gtk4::Button>,
@@ -77,6 +78,9 @@ struct PickerInner {
     folders_gen: u64,
     stack_fade_ms: u32,
     thumb_height: i32,
+    show_active_badge: bool,
+    close_on_backdrop_click: bool,
+    close_on_escape: bool,
     pending_thumbs: Vec<(u64, PathBuf, PathBuf)>,
     thumb_flush_scheduled: bool,
     expected_thumbs: usize,
@@ -242,6 +246,7 @@ impl WallpaperPicker {
             card: card.clone(),
             meta_label,
             error_label,
+            folder_scroll,
             folder_indicator,
             folder_box,
             folder_buttons: HashMap::new(),
@@ -257,6 +262,9 @@ impl WallpaperPicker {
             folders_gen: 0,
             stack_fade_ms: STACK_FADE_MS,
             thumb_height: DEFAULT_THUMB_HEIGHT,
+            show_active_badge: true,
+            close_on_backdrop_click: true,
+            close_on_escape: true,
             pending_thumbs: Vec::new(),
             thumb_flush_scheduled: false,
             expected_thumbs: 0,
@@ -345,6 +353,9 @@ impl WallpaperPicker {
         let card_ref = card.clone();
         let backdrop_ref = backdrop.clone();
         click_outside.connect_pressed(move |_, _, x, y| {
+            if !picker_for_backdrop.inner.borrow().close_on_backdrop_click {
+                return;
+            }
             let inside_card = card_ref
                 .compute_bounds(&backdrop_ref)
                 .is_some_and(|bounds| bounds.contains_point(&graphene::Point::new(x as f32, y as f32)));
@@ -358,7 +369,7 @@ impl WallpaperPicker {
         let key_ctrl = gtk4::EventControllerKey::new();
         let picker_for_key = picker.clone();
         key_ctrl.connect_key_pressed(move |_, key, _, _| {
-            if key == gdk::Key::Escape {
+            if key == gdk::Key::Escape && picker_for_key.inner.borrow().close_on_escape {
                 picker_for_key.close();
                 glib::Propagation::Stop
             } else {
@@ -371,56 +382,67 @@ impl WallpaperPicker {
     }
 
     pub fn apply_config(&self, config: &crate::config::Config) {
-        let (anim_box, card, flows, scrolls, stack, folder_indicator, folder_box) = {
+        let wp = &config.panels.wallpaper;
+        let common = &config.panels.common;
+        let (anim_box, card, flows, scrolls, stack, folder_scroll, folder_indicator, folder_box) = {
             let mut guard = self.inner.borrow_mut();
-            guard.close_on_select = config.wallpaper.close_on_select;
+            guard.close_on_select = wp.close_on_select;
+            guard.show_active_badge = wp.show_active_badge;
+            guard.close_on_backdrop_click = common.close_on_backdrop_click;
+            guard.close_on_escape = common.close_on_escape;
             (
                 guard.anim_box.clone(),
                 guard.card.clone(),
                 [guard.pages[0].flow.clone(), guard.pages[1].flow.clone()],
                 [guard.scrolls[0].clone(), guard.scrolls[1].clone()],
                 guard.stack.clone(),
+                guard.folder_scroll.clone(),
                 guard.folder_indicator.clone(),
                 guard.folder_box.clone(),
             )
         };
-        let cols = config.wallpaper.columns.max(1) as i32;
-        // Derive 16:9 tile height from available inner card width so FlowBox never overflows
-        // `panel_width` (eliminates GtkBox/GtkStack minimum-width warning spam on every frame).
-        let inner_grid_w = (config.wallpaper.panel_width - 34 - 4 - (cols - 1) * 10).max(cols * 80);
-        let tile_inner_w = (inner_grid_w / cols - 14).max(64);
-        let thumb_height = ((tile_inner_w * 9) / 16).clamp(64, 220);
+        folder_scroll.set_visible(wp.show_folder_tabs);
+        let thumb_height = wp.effective_thumb_height();
 
         let fade_ms = config.animations.effective_reveal_ms().min(STACK_FADE_MS);
         {
             let mut guard = self.inner.borrow_mut();
             guard.stack_fade_ms = fade_ms;
             guard.thumb_height = thumb_height;
+            let active_path = guard.state.current_wallpaper.clone();
             for page in &guard.pages {
-                for (pic, _, _) in page.tiles.values() {
+                for (path, (pic, _, badge)) in &page.tiles {
                     pic.set_size_request(-1, thumb_height);
+                    badge.set_visible(
+                        wp.show_active_badge && active_path.as_deref() == Some(path.as_path()),
+                    );
                 }
             }
         }
         stack.set_transition_duration(fade_ms);
         let panel_anim = config.animations.resolve_panel(
             "wallpaper",
-            config.bar.position == BarPosition::Bottom,
-            0.5,
+            config.bar.position == BarPosition::Bottom || wp.anchor.is_bottom(),
+            wp.anchor.origin_x(),
         );
         crate::ui::apply_anim_overlay_layout(
             &anim_box,
             &card,
             config.bar.position,
-            config.wallpaper.panel_width,
+            wp.anchor,
+            wp.width_px,
+            common.edge_margin_px,
+            common.gap_from_bar_px,
             panel_anim,
         );
         for flow in flows {
-            flow.set_min_children_per_line(config.wallpaper.columns);
-            flow.set_max_children_per_line(config.wallpaper.columns);
+            flow.set_min_children_per_line(wp.columns);
+            flow.set_max_children_per_line(wp.columns);
+            flow.set_column_spacing(wp.tile_gap_px.max(0) as u32);
+            flow.set_row_spacing(wp.tile_gap_px.max(0) as u32);
         }
         for scroll in scrolls {
-            scroll.set_max_content_height(config.wallpaper.panel_max_height);
+            scroll.set_max_content_height(wp.max_height_px);
         }
 
         let ind_enabled = config.animations.enabled
@@ -435,7 +457,7 @@ impl WallpaperPicker {
             spring,
             config.animations.workspace_indicator.stretch,
             config.animations.speed_multiplier,
-            config.theme.pill_radius,
+            config.geometry.radii.pill_px,
         );
         toggle_class(&folder_box, "has-sliding-indicator", ind_enabled);
     }
@@ -473,8 +495,6 @@ impl WallpaperPicker {
             )
         };
 
-        // Exclusive zone = 0 already positions this overlay flush beneath the top bar.
-        anim_box.set_margin_top(0);
         window.set_keyboard_mode(KeyboardMode::OnDemand);
         window.set_visible(true);
         on_open_changed(true);
@@ -697,6 +717,7 @@ impl WallpaperPicker {
                 cmd_tx.clone(),
                 error_label.clone(),
             );
+            active_badge.set_visible(is_active && inner.show_active_badge);
             inner.pages[next_page].flow.insert(&button, -1);
             inner.pages[next_page]
                 .tiles
@@ -782,11 +803,12 @@ impl WallpaperPicker {
             if let Err(err) = inner.state.save() {
                 eprintln!("ashell: gagal menyimpan state wallpaper: {err}");
             }
+            let show_badge = inner.show_active_badge;
             for page in &inner.pages {
                 for (entry_path, (_, button, badge)) in &page.tiles {
                     let is_active = entry_path == &path;
                     toggle_class(button, "active", is_active);
-                    badge.set_visible(is_active);
+                    badge.set_visible(is_active && show_badge);
                 }
             }
             inner.close_on_select && inner.is_open

@@ -21,9 +21,39 @@ pub struct WifiHandle {
     pub current_gen: Arc<AtomicU64>,
     stopping: Arc<AtomicBool>,
     monitor_child: Arc<Mutex<Option<Child>>>,
+    started: AtomicBool,
+    lazy_state: Mutex<Option<(Receiver<WifiCommand>, Sender<WifiEvent>)>>,
 }
 
 impl WifiHandle {
+    /// Spawns `wifi-worker` and `wifi-monitor` once on demand (no-op if already started).
+    pub fn start(&self) {
+        if self.started.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let Some((cmd_rx, ev_tx)) = self.lazy_state.lock().ok().and_then(|mut g| g.take()) else {
+            return;
+        };
+
+        let worker_gen = Arc::clone(&self.current_gen);
+        let worker_tx = ev_tx.clone();
+        if let Err(err) = thread::Builder::new()
+            .name("wifi-worker".into())
+            .spawn(move || run_worker(cmd_rx, worker_tx, worker_gen))
+        {
+            eprintln!("ashell: gagal spawn wifi-worker: {err}");
+        }
+
+        let mon_stop = Arc::clone(&self.stopping);
+        let mon_child = Arc::clone(&self.monitor_child);
+        if let Err(err) = thread::Builder::new()
+            .name("wifi-monitor".into())
+            .spawn(move || run_monitor(ev_tx, mon_stop, mon_child))
+        {
+            eprintln!("ashell: gagal spawn wifi-monitor: {err}");
+        }
+    }
+
     /// Terminates the `nmcli monitor` child process cleanly to prevent orphaned/zombie processes.
     pub fn shutdown(&self) {
         self.stopping.store(true, Ordering::SeqCst);
@@ -42,37 +72,19 @@ impl Drop for WifiHandle {
     }
 }
 
-pub fn spawn_wifi() -> (WifiHandle, Receiver<WifiEvent>) {
+/// Allocates the Wi-Fi handle and channel without spawning threads or `nmcli monitor`.
+/// Call [`WifiHandle::start`] (via `ServiceManager`) to activate it lazily.
+pub fn create_wifi_lazy() -> (WifiHandle, Receiver<WifiEvent>) {
     let (cmd_tx, cmd_rx) = async_channel::unbounded();
     let (ev_tx, ev_rx) = async_channel::unbounded();
-    let current_gen = Arc::new(AtomicU64::new(0));
-    let stopping = Arc::new(AtomicBool::new(false));
-    let monitor_child = Arc::new(Mutex::new(None));
-
-    let worker_gen = Arc::clone(&current_gen);
-    let worker_tx = ev_tx.clone();
-    if let Err(err) = thread::Builder::new()
-        .name("wifi-worker".into())
-        .spawn(move || run_worker(cmd_rx, worker_tx, worker_gen))
-    {
-        eprintln!("ashell: gagal spawn wifi-worker: {err}");
-    }
-
-    let mon_stop = Arc::clone(&stopping);
-    let mon_child = Arc::clone(&monitor_child);
-    if let Err(err) = thread::Builder::new()
-        .name("wifi-monitor".into())
-        .spawn(move || run_monitor(ev_tx, mon_stop, mon_child))
-    {
-        eprintln!("ashell: gagal spawn wifi-monitor: {err}");
-    }
-
     (
         WifiHandle {
             cmd_tx,
-            current_gen,
-            stopping,
-            monitor_child,
+            current_gen: Arc::new(AtomicU64::new(0)),
+            stopping: Arc::new(AtomicBool::new(false)),
+            monitor_child: Arc::new(Mutex::new(None)),
+            started: AtomicBool::new(false),
+            lazy_state: Mutex::new(Some((cmd_rx, ev_tx))),
         },
         ev_rx,
     )

@@ -4,7 +4,7 @@ use std::rc::Rc;
 use gtk4::glib;
 use gtk4::prelude::*;
 
-use crate::config::ClockConfig;
+use crate::config::ClockModuleConfig;
 
 #[derive(Debug, Clone)]
 pub struct ClockSnapshot {
@@ -17,23 +17,28 @@ pub struct ClockSnapshot {
 type ClockTickCb = Rc<dyn Fn(&ClockSnapshot)>;
 
 struct ClockState {
-    config: ClockConfig,
+    config: ClockModuleConfig,
     timer_id: Option<glib::SourceId>,
     on_tick: Option<ClockTickCb>,
+    on_click: Option<Rc<dyn Fn()>>,
     last_snapshot: Option<ClockSnapshot>,
 }
 
 pub struct ClockWidget {
     container: gtk4::Box,
     date_label: gtk4::Label,
+    sep_label: gtk4::Label,
     time_label: gtk4::Label,
+    badge_dot: gtk4::Box,
+    badge_count: gtk4::Label,
     state: Rc<RefCell<ClockState>>,
 }
 
 impl ClockWidget {
-    pub fn new(config: ClockConfig) -> Self {
+    pub fn new(config: ClockModuleConfig) -> Self {
         let container = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
+            .valign(gtk4::Align::Center)
             .css_classes(["clock", "clock-pill"])
             .build();
 
@@ -41,23 +46,59 @@ impl ClockWidget {
             .css_classes(["clock-date"])
             .build();
 
+        let sep_label = gtk4::Label::builder()
+            .css_classes(["clock-sep"])
+            .build();
+
         let time_label = gtk4::Label::builder()
             .css_classes(["clock-time"])
             .build();
 
+        let badge_dot = gtk4::Box::builder()
+            .width_request(6)
+            .height_request(6)
+            .valign(gtk4::Align::Center)
+            .margin_start(6)
+            .visible(false)
+            .css_classes(["notif-dot"])
+            .build();
+
+        let badge_count = gtk4::Label::builder()
+            .margin_start(6)
+            .visible(false)
+            .css_classes(["notif-count-badge"])
+            .build();
+
         container.append(&date_label);
+        container.append(&sep_label);
         container.append(&time_label);
+        container.append(&badge_dot);
+        container.append(&badge_count);
 
         let state = Rc::new(RefCell::new(ClockState {
             config,
             timer_id: None,
             on_tick: None,
+            on_click: None,
             last_snapshot: None,
         }));
+
+        {
+            let st_click = Rc::clone(&state);
+            let click = gtk4::GestureClick::new();
+            click.connect_released(move |_, _, _, _| {
+                let cb = st_click.borrow().on_click.clone();
+                if let Some(f) = cb {
+                    f();
+                }
+            });
+            container.add_controller(click);
+        }
 
         schedule_tick(
             container.downgrade(),
             date_label.clone(),
+            sep_label.clone(),
             time_label.clone(),
             Rc::clone(&state),
         );
@@ -65,13 +106,33 @@ impl ClockWidget {
         Self {
             container,
             date_label,
+            sep_label,
             time_label,
+            badge_dot,
+            badge_count,
             state,
         }
     }
 
     pub fn widget(&self) -> &gtk4::Box {
         &self.container
+    }
+
+    pub fn set_on_click(&self, cb: Option<Rc<dyn Fn()>>) {
+        let has_cb = cb.is_some();
+        self.state.borrow_mut().on_click = cb;
+        self.container
+            .set_cursor_from_name(has_cb.then_some("pointer"));
+    }
+
+    pub fn set_unread_badge(&self, show_dot: bool, count: Option<usize>) {
+        self.badge_dot.set_visible(show_dot);
+        if let Some(n) = count.filter(|&c| c > 0) {
+            self.badge_count.set_label(&n.to_string());
+            self.badge_count.set_visible(true);
+        } else {
+            self.badge_count.set_visible(false);
+        }
     }
 
     /// Registers a listener invoked on every aligned clock tick (and immediately with the
@@ -88,7 +149,7 @@ impl ClockWidget {
         }
     }
 
-    pub fn update_config(&self, config: ClockConfig) {
+    pub fn update_config(&self, config: ClockModuleConfig) {
         if let Some(source_id) = self.state.borrow_mut().timer_id.take() {
             source_id.remove();
         }
@@ -96,6 +157,7 @@ impl ClockWidget {
         schedule_tick(
             self.container.downgrade(),
             self.date_label.clone(),
+            self.sep_label.clone(),
             self.time_label.clone(),
             Rc::clone(&self.state),
         );
@@ -103,10 +165,11 @@ impl ClockWidget {
 }
 
 /// Updates labels immediately and schedules a single-shot timer aligned to the next minute
-/// boundary (or next second when `time_format` includes seconds) so idle wakeups stay minimal.
+/// boundary (or next second when `show_seconds` / `%S` is enabled) so idle wakeups stay minimal.
 fn schedule_tick(
     weak_container: glib::WeakRef<gtk4::Box>,
     date_label: gtk4::Label,
+    sep_label: gtk4::Label,
     time_label: gtk4::Label,
     state: Rc<RefCell<ClockState>>,
 ) {
@@ -115,12 +178,13 @@ fn schedule_tick(
         return;
     };
 
-    let (time_fmt, date_fmt, show_date, needs_seconds) = {
+    let (time_fmt, date_fmt, show_date, separator, needs_seconds) = {
         let guard = state.borrow();
         (
-            guard.config.time_format.clone(),
-            guard.config.date_format.clone(),
+            guard.config.effective_time_format(),
+            guard.config.format_date.clone(),
             guard.config.show_date,
+            guard.config.separator.clone(),
             guard.config.needs_seconds(),
         )
     };
@@ -134,6 +198,10 @@ fn schedule_tick(
     };
     if show_date_label {
         date_label.set_text(&date_text);
+        sep_label.set_text(&separator);
+        sep_label.set_visible(!separator.is_empty());
+    } else {
+        sep_label.set_visible(false);
     }
     let time_text = now.format(&time_fmt).map(|s| s.to_string()).unwrap_or_default();
     if !time_text.is_empty() {
@@ -170,7 +238,13 @@ fn schedule_tick(
             guard.timer_id = None;
         }
         if weak_container.upgrade().is_some() {
-            schedule_tick(weak_container, date_label, time_label, state_for_cb);
+            schedule_tick(
+                weak_container,
+                date_label,
+                sep_label,
+                time_label,
+                state_for_cb,
+            );
         }
     });
 

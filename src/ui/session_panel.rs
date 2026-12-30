@@ -41,7 +41,11 @@ struct SessionPanelInner {
     card: gtk4::Box,
     rows: Vec<ActionRow>,
     pending_confirm: Option<SessionAction>,
+    confirm_timer: Option<glib::SourceId>,
     confirm_destructive: bool,
+    confirm_timeout_ms: u32,
+    close_on_backdrop_click: bool,
+    close_on_escape: bool,
     lock_command: String,
     suspend_command: String,
     reboot_command: String,
@@ -162,7 +166,11 @@ impl SessionPanel {
             card: card.clone(),
             rows: Vec::new(),
             pending_confirm: None,
+            confirm_timer: None,
             confirm_destructive: true,
+            confirm_timeout_ms: 3500,
+            close_on_backdrop_click: true,
+            close_on_escape: true,
             lock_command: "hyprlock".to_owned(),
             suspend_command: "systemctl suspend".to_owned(),
             reboot_command: "systemctl reboot".to_owned(),
@@ -255,6 +263,9 @@ impl SessionPanel {
         let card_ref = card.clone();
         let backdrop_ref = backdrop.clone();
         click_outside.connect_pressed(move |_, _, x, y| {
+            if !panel_bg.inner.borrow().close_on_backdrop_click {
+                return;
+            }
             let inside = card_ref
                 .compute_bounds(&backdrop_ref)
                 .is_some_and(|b| b.contains_point(&graphene::Point::new(x as f32, y as f32)));
@@ -267,7 +278,7 @@ impl SessionPanel {
         let key_ctrl = gtk4::EventControllerKey::new();
         let panel_key = panel.clone();
         key_ctrl.connect_key_pressed(move |_, key, _, _| {
-            if key == gdk::Key::Escape {
+            if key == gdk::Key::Escape && panel_key.inner.borrow().close_on_escape {
                 panel_key.close();
                 glib::Propagation::Stop
             } else {
@@ -280,23 +291,28 @@ impl SessionPanel {
     }
 
     pub fn apply_config(&self, config: &Config) {
+        let sess = &config.panels.session;
+        let common = &config.panels.common;
         let (anim_box, card, row_vis) = {
             let mut guard = self.inner.borrow_mut();
-            guard.confirm_destructive = config.session.confirm_destructive;
-            guard.lock_command = config.session.lock_command.clone();
-            guard.suspend_command = config.session.suspend_command.clone();
-            guard.reboot_command = config.session.reboot_command.clone();
-            guard.shutdown_command = config.session.shutdown_command.clone();
+            guard.confirm_destructive = sess.require_double_click_confirm;
+            guard.confirm_timeout_ms = sess.confirm_timeout_ms;
+            guard.close_on_backdrop_click = common.close_on_backdrop_click;
+            guard.close_on_escape = common.close_on_escape;
+            guard.lock_command = sess.lock_command.clone();
+            guard.suspend_command = sess.suspend_command.clone();
+            guard.reboot_command = sess.reboot_command.clone();
+            guard.shutdown_command = sess.shutdown_command.clone();
             let vis: Vec<(gtk4::Box, bool)> = guard
                 .rows
                 .iter()
                 .map(|r| {
                     let show = match r.action {
-                        SessionAction::Lock => config.session.show_lock,
-                        SessionAction::Suspend => config.session.show_suspend,
-                        SessionAction::Logout => config.session.show_logout,
-                        SessionAction::Reboot => config.session.show_reboot,
-                        SessionAction::Shutdown => config.session.show_shutdown,
+                        SessionAction::Lock => sess.show_lock,
+                        SessionAction::Suspend => sess.show_suspend,
+                        SessionAction::Logout => sess.show_logout,
+                        SessionAction::Reboot => sess.show_reboot,
+                        SessionAction::Shutdown => sess.show_shutdown,
                     };
                     (r.row.clone(), show)
                 })
@@ -308,14 +324,17 @@ impl SessionPanel {
         }
         let panel_anim = config.animations.resolve_panel(
             "session",
-            config.bar.position == BarPosition::Bottom,
-            0.9,
+            config.bar.position == BarPosition::Bottom || sess.anchor.is_bottom(),
+            sess.anchor.origin_x(),
         );
         crate::ui::apply_anim_overlay_layout(
             &anim_box,
             &card,
             config.bar.position,
-            config.session.panel_width,
+            sess.anchor,
+            sess.width_px,
+            common.edge_margin_px,
+            common.gap_from_bar_px,
             panel_anim,
         );
     }
@@ -335,7 +354,6 @@ impl SessionPanel {
             )
         };
 
-        anim_box.set_margin_top(0);
         window.set_keyboard_mode(KeyboardMode::OnDemand);
         window.set_visible(true);
         on_open_changed(true);
@@ -366,6 +384,9 @@ impl SessionPanel {
         let rows: Vec<(gtk4::Box, gtk4::Label, &'static str)> = {
             let mut guard = self.inner.borrow_mut();
             guard.pending_confirm = None;
+            if let Some(src) = guard.confirm_timer.take() {
+                src.remove();
+            }
             guard
                 .rows
                 .iter()
@@ -422,6 +443,27 @@ impl SessionPanel {
                     desc.set_label(default_desc);
                 }
             }
+            let timeout_ms = {
+                let mut guard = self.inner.borrow_mut();
+                if let Some(prev) = guard.confirm_timer.take() {
+                    prev.remove();
+                }
+                guard.confirm_timeout_ms
+            };
+            let weak_self = Rc::downgrade(&self.inner);
+            let panel_reset = self.clone();
+            let src = glib::timeout_add_local_once(
+                std::time::Duration::from_millis(u64::from(timeout_ms)),
+                move || {
+                    if let Some(rc) = weak_self.upgrade() {
+                        if let Ok(mut g) = rc.try_borrow_mut() {
+                            g.confirm_timer = None;
+                        }
+                        panel_reset.reset_confirm();
+                    }
+                },
+            );
+            self.inner.borrow_mut().confirm_timer = Some(src);
             return;
         }
 

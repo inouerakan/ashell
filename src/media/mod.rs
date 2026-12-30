@@ -1,9 +1,13 @@
+pub mod art_cache;
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use gtk4::gio::{self, prelude::*};
 use gtk4::glib;
+
+use art_cache::ArtCacheWorker;
 
 const MPRIS_PREFIX: &str = "org.mpris.MediaPlayer2.";
 const MPRIS_PATH: &str = "/org/mpris/MediaPlayer2";
@@ -16,7 +20,10 @@ pub struct MediaState {
     pub player_name: String,
     pub title: String,
     pub artist: String,
+    /// Resolved local album art path (`file://` stripped or cached remote `.img`), ready for `<image>`.
     pub art_url: String,
+    /// Original `mpris:artUrl` emitted by the player (e.g. `https://...`).
+    pub art_url_raw: String,
     pub playing: bool,
 }
 
@@ -32,27 +39,98 @@ struct MediaInner {
     _subs: Vec<gio::SignalSubscription>,
     players: HashMap<String, MediaState>,
     active_bus: Option<String>,
+    fetch_remote_art: bool,
+    art_worker: ArtCacheWorker,
+    resolved_art_url: Option<(String, String)>,
     on_change: Rc<dyn Fn(&MediaState)>,
 }
 
-/// Pure session D-Bus MPRIS media controller on the GTK4 main loop (0 threads, 0 polling).
+/// Pure session D-Bus MPRIS media controller on the GTK4 main loop (0 polling;
+/// spawns a lazy `curl` art-cache worker only when a remote `http(s)://` URL arrives).
 #[derive(Clone)]
 pub struct MediaController {
     inner: Rc<RefCell<MediaInner>>,
 }
 
 impl MediaController {
-    pub fn new(on_change: impl Fn(&MediaState) + 'static) -> Self {
+    pub fn new_lazy(on_change: impl Fn(&MediaState) + 'static) -> Self {
         let inner = Rc::new(RefCell::new(MediaInner {
             conn: None,
             _subs: Vec::new(),
             players: HashMap::new(),
             active_bus: None,
+            fetch_remote_art: true,
+            art_worker: ArtCacheWorker::new_lazy(),
+            resolved_art_url: None,
             on_change: Rc::new(on_change),
         }));
+        Self { inner }
+    }
 
-        let ctrl = Self { inner };
-        let ctrl_init = ctrl.clone();
+    pub fn set_fetch_remote_art(&self, enabled: bool) {
+        let (re_emit, maybe_fetch) = {
+            let mut guard = self.inner.borrow_mut();
+            if guard.fetch_remote_art == enabled {
+                return;
+            }
+            guard.fetch_remote_art = enabled;
+            if !enabled {
+                guard.art_worker.cancel_pending();
+                guard.resolved_art_url = None;
+                let st = pick_active_player(&guard.players)
+                    .map(|mut s| {
+                        apply_art_resolution(&mut s, false, None);
+                        s
+                    });
+                (st.map(|s| (s, Rc::clone(&guard.on_change))), None)
+            } else {
+                let raw = pick_active_player(&guard.players)
+                    .map(|s| s.art_url_raw)
+                    .filter(|u| art_cache::is_remote_art_url(u));
+                (None, raw)
+            }
+        };
+        if let Some((st, cb)) = re_emit {
+            cb(&st);
+        }
+        if let Some(url) = maybe_fetch {
+            self.schedule_art_if_needed(&url);
+        }
+    }
+
+    pub fn start(&self) {
+        if self.inner.borrow().conn.is_some() || !self.inner.borrow()._subs.is_empty() {
+            return;
+        }
+        if let Some(art_rx) = self.inner.borrow().art_worker.take_event_receiver() {
+            let ctrl_art = self.clone();
+            glib::spawn_future_local(async move {
+                while let Ok(ev) = art_rx.recv().await {
+                    let emit = {
+                        let mut guard = ctrl_art.inner.borrow_mut();
+                        if !guard.fetch_remote_art
+                            || ev.generation != guard.art_worker.current_generation()
+                        {
+                            continue;
+                        }
+                        let local = ev.local_path.display().to_string();
+                        guard.resolved_art_url = Some((ev.raw_url.clone(), local.clone()));
+                        pick_active_player(&guard.players).and_then(|mut s| {
+                            if s.art_url_raw == ev.raw_url {
+                                s.art_url = local;
+                                Some((s, Rc::clone(&guard.on_change)))
+                            } else {
+                                None
+                            }
+                        })
+                    };
+                    if let Some((st, cb)) = emit {
+                        cb(&st);
+                    }
+                }
+            });
+        }
+        let ctrl_init = self.clone();
         glib::spawn_future_local(async move {
             let Ok(conn) = gio::bus_get_future(gio::BusType::Session).await else {
                 return;
@@ -111,8 +189,6 @@ impl MediaController {
 
             ctrl_init.discover_players().await;
         });
-
-        ctrl
     }
 
     pub fn action(&self, action: MediaAction) {
@@ -217,28 +293,103 @@ impl MediaController {
     }
 
     fn upsert_player(&self, state: MediaState) {
-        let (emit_state, cb) = {
+        let (emit_state, fetch_url, cb) = {
             let mut guard = self.inner.borrow_mut();
             guard.players.insert(state.bus_name.clone(), state);
-            let chosen = pick_active_player(&guard.players);
-            guard.active_bus = chosen.as_ref().map(|s| s.bus_name.clone());
-            (chosen.unwrap_or_default(), Rc::clone(&guard.on_change))
+            let mut chosen = pick_active_player(&guard.players).unwrap_or_default();
+            guard.active_bus = chosen.available.then(|| chosen.bus_name.clone());
+            let fetch_url = apply_art_resolution(
+                &mut chosen,
+                guard.fetch_remote_art,
+                guard.resolved_art_url.as_ref(),
+            );
+            (chosen, fetch_url, Rc::clone(&guard.on_change))
         };
         cb(&emit_state);
+        if let Some(url) = fetch_url {
+            self.schedule_art_if_needed(&url);
+        }
     }
 
     fn remove_player(&self, bus_name: &str) {
-        let (emit_state, cb) = {
+        let (emit_state, fetch_url, cb) = {
             let mut guard = self.inner.borrow_mut();
             if guard.players.remove(bus_name).is_none() {
                 return;
             }
-            let chosen = pick_active_player(&guard.players);
-            guard.active_bus = chosen.as_ref().map(|s| s.bus_name.clone());
-            (chosen.unwrap_or_default(), Rc::clone(&guard.on_change))
+            let mut chosen = pick_active_player(&guard.players).unwrap_or_default();
+            guard.active_bus = chosen.available.then(|| chosen.bus_name.clone());
+            let fetch_url = apply_art_resolution(
+                &mut chosen,
+                guard.fetch_remote_art,
+                guard.resolved_art_url.as_ref(),
+            );
+            (chosen, fetch_url, Rc::clone(&guard.on_change))
         };
         cb(&emit_state);
+        if let Some(url) = fetch_url {
+            self.schedule_art_if_needed(&url);
+        }
     }
+
+    fn schedule_art_if_needed(&self, raw_url: &str) {
+        let cache_dir = art_cache::art_cache_dir();
+        if let Some(existing) = art_cache::cached_art_path(&cache_dir, raw_url) {
+            let local = existing.display().to_string();
+            let emit = {
+                let mut guard = self.inner.borrow_mut();
+                guard.art_worker.cancel_pending();
+                guard.resolved_art_url = Some((raw_url.to_owned(), local.clone()));
+                pick_active_player(&guard.players).and_then(|mut s| {
+                    if s.art_url_raw == raw_url {
+                        s.art_url = local;
+                        Some((s, Rc::clone(&guard.on_change)))
+                    } else {
+                        None
+                    }
+                })
+            };
+            if let Some((st, cb)) = emit {
+                cb(&st);
+            }
+            return;
+        }
+        self.inner.borrow().art_worker.request(raw_url.to_owned());
+    }
+}
+
+/// Resolves `state.art_url` from `state.art_url_raw`, returning `Some(remote_url)` when an
+/// async `curl` fetch should be scheduled.
+fn apply_art_resolution(
+    state: &mut MediaState,
+    fetch_remote: bool,
+    resolved: Option<&(String, String)>,
+) -> Option<String> {
+    let raw = state.art_url_raw.trim();
+    if raw.is_empty() {
+        state.art_url.clear();
+        return None;
+    }
+    if let Some(local) = raw.strip_prefix("file://") {
+        state.art_url = local.to_owned();
+        return None;
+    }
+    if !art_cache::is_remote_art_url(raw) {
+        state.art_url = raw.to_owned();
+        return None;
+    }
+    if !fetch_remote {
+        state.art_url.clear();
+        return None;
+    }
+    if let Some((cached_raw, cached_local)) = resolved
+        && cached_raw == raw
+    {
+        state.art_url = cached_local.clone();
+        return None;
+    }
+    state.art_url.clear();
+    Some(raw.to_owned())
 }
 
 fn pick_active_player(players: &HashMap<String, MediaState>) -> Option<MediaState> {
@@ -322,7 +473,8 @@ fn parse_mpris_properties(bus_name: &str, dict: &glib::Variant) -> MediaState {
         player_name: pretty_player_name(bus_name),
         title,
         artist,
-        art_url,
+        art_url: art_url.strip_prefix("file://").unwrap_or("").to_owned(),
+        art_url_raw: art_url,
         playing,
     }
 }
@@ -349,6 +501,7 @@ mod tests {
                 title: "Paused".to_owned(),
                 artist: String::new(),
                 art_url: String::new(),
+                art_url_raw: String::new(),
                 playing: false,
             },
         );
@@ -361,6 +514,7 @@ mod tests {
                 title: "Playing".to_owned(),
                 artist: String::new(),
                 art_url: String::new(),
+                art_url_raw: String::new(),
                 playing: true,
             },
         );

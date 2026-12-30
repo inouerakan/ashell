@@ -156,6 +156,9 @@ fn read_profiles_proxy(proxy: &gio::DBusProxy) -> PowerProfileState {
 struct PowerInner {
     battery: BatteryState,
     profiles: PowerProfileState,
+    started: bool,
+    on_battery: Rc<dyn Fn(&BatteryState)>,
+    on_profiles: Rc<dyn Fn(&PowerProfileState)>,
     _upower_proxy: Option<gio::DBusProxy>,
     profiles_proxy: Option<gio::DBusProxy>,
     profiles_bus: (&'static str, &'static str, &'static str),
@@ -168,13 +171,16 @@ pub struct PowerController {
 }
 
 impl PowerController {
-    pub fn new(
+    pub fn new_lazy(
         on_battery: impl Fn(&BatteryState) + 'static,
         on_profiles: impl Fn(&PowerProfileState) + 'static,
     ) -> Self {
         let inner = Rc::new(RefCell::new(PowerInner {
             battery: BatteryState::default(),
             profiles: PowerProfileState::default(),
+            started: false,
+            on_battery: Rc::new(on_battery),
+            on_profiles: Rc::new(on_profiles),
             _upower_proxy: None,
             profiles_proxy: None,
             profiles_bus: (
@@ -183,9 +189,19 @@ impl PowerController {
                 "org.freedesktop.UPower.PowerProfiles",
             ),
         }));
+        Self { inner }
+    }
 
-        let on_battery = Rc::new(on_battery);
-        let on_profiles = Rc::new(on_profiles);
+    pub fn start(&self) {
+        let (on_battery, on_profiles) = {
+            let mut guard = self.inner.borrow_mut();
+            if guard.started {
+                return;
+            }
+            guard.started = true;
+            (Rc::clone(&guard.on_battery), Rc::clone(&guard.on_profiles))
+        };
+        let inner = Rc::clone(&self.inner);
 
         // Connect to UPower DisplayDevice asynchronously.
         let inner_bat = Rc::clone(&inner);
@@ -295,8 +311,6 @@ impl PowerController {
                 }
             }
         });
-
-        Self { inner }
     }
 
     pub fn set_profile(&self, profile: String) {

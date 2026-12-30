@@ -32,8 +32,13 @@ struct LauncherInner {
     row_widgets: Vec<gtk4::Box>,
     selected_idx: usize,
     max_results: usize,
+    icon_size_px: i32,
     show_descriptions: bool,
+    show_exec_hint: bool,
+    use_frecency: bool,
     show_icons: bool,
+    close_on_backdrop_click: bool,
+    close_on_escape: bool,
     cleanup_source: Option<glib::SourceId>,
     is_open: bool,
     on_open_changed: Rc<dyn Fn(bool)>,
@@ -146,8 +151,13 @@ impl LauncherPanel {
             row_widgets: Vec::new(),
             selected_idx: 0,
             max_results: 8,
+            icon_size_px: 28,
             show_descriptions: true,
+            show_exec_hint: false,
+            use_frecency: true,
             show_icons: true,
+            close_on_backdrop_click: true,
+            close_on_escape: true,
             cleanup_source: None,
             is_open: false,
             on_open_changed: Rc::new(on_open_changed),
@@ -215,6 +225,9 @@ impl LauncherPanel {
         let card_ref = card.clone();
         let backdrop_ref = backdrop.clone();
         click_outside.connect_pressed(move |_, _, x, y| {
+            if !panel_bg.inner.borrow().close_on_backdrop_click {
+                return;
+            }
             let inside = card_ref
                 .compute_bounds(&backdrop_ref)
                 .is_some_and(|b| b.contains_point(&graphene::Point::new(x as f32, y as f32)));
@@ -229,6 +242,9 @@ impl LauncherPanel {
         let panel_key = panel.clone();
         key_ctrl.connect_key_pressed(move |_, key, _, _| match key {
             gdk::Key::Escape => {
+                if !panel_key.inner.borrow().close_on_escape {
+                    return glib::Propagation::Proceed;
+                }
                 panel_key.close();
                 glib::Propagation::Stop
             }
@@ -252,11 +268,18 @@ impl LauncherPanel {
     }
 
     pub fn apply_config(&self, config: &Config) {
+        let l = &config.panels.launcher;
+        let common = &config.panels.common;
         let (anim_box, card, list_scroll, search_entry) = {
             let mut guard = self.inner.borrow_mut();
-            guard.max_results = config.launcher.max_results;
-            guard.show_descriptions = config.launcher.show_descriptions;
-            guard.show_icons = config.launcher.show_icons;
+            guard.max_results = l.max_results;
+            guard.icon_size_px = l.icon_size_px;
+            guard.show_descriptions = l.show_descriptions;
+            guard.show_exec_hint = l.show_exec_hint;
+            guard.use_frecency = l.use_frecency;
+            guard.show_icons = l.show_icons;
+            guard.close_on_backdrop_click = common.close_on_backdrop_click;
+            guard.close_on_escape = common.close_on_escape;
             (
                 guard.anim_box.clone(),
                 guard.card.clone(),
@@ -264,18 +287,21 @@ impl LauncherPanel {
                 guard.search_entry.clone(),
             )
         };
-        list_scroll.set_max_content_height(config.launcher.max_height);
-        search_entry.set_placeholder_text(Some(&config.launcher.placeholder));
+        list_scroll.set_max_content_height(l.max_height_px);
+        search_entry.set_placeholder_text(Some(&l.placeholder));
         let panel_anim = config.animations.resolve_panel(
             "launcher",
-            config.bar.position == BarPosition::Bottom,
-            0.5,
+            config.bar.position == BarPosition::Bottom || l.anchor.is_bottom(),
+            l.anchor.origin_x(),
         );
         crate::ui::apply_anim_overlay_layout(
             &anim_box,
             &card,
             config.bar.position,
-            config.launcher.panel_width,
+            l.anchor,
+            l.width_px,
+            common.edge_margin_px,
+            l.top_offset_px,
             panel_anim,
         );
     }
@@ -323,7 +349,6 @@ impl LauncherPanel {
             self.rebuild_results("");
         }
 
-        anim_box.set_margin_top(0);
         window.set_keyboard_mode(KeyboardMode::Exclusive);
         window.set_visible(true);
         on_open_changed(true);
@@ -360,7 +385,16 @@ impl LauncherPanel {
     }
 
     fn rebuild_results(&self, query: &str) {
-        let (list_box, meta_label, matches, show_desc, show_icons, entries_to_render) = {
+        let (
+            list_box,
+            meta_label,
+            matches,
+            show_desc,
+            show_exec_hint,
+            show_icons,
+            icon_size_px,
+            entries_to_render,
+        ) = {
             let Ok(mut guard) = self.inner.try_borrow_mut() else {
                 return;
             };
@@ -368,13 +402,18 @@ impl LauncherPanel {
                 return;
             }
 
+            let use_frecency = guard.use_frecency;
             let mut scored: Vec<(usize, i32, u32)> = guard
                 .apps
                 .iter()
                 .enumerate()
                 .filter_map(|(idx, app)| {
                     let score = launcher::fuzzy_score(query, &app.name, &app.description)?;
-                    let freq = guard.frecency.get(&app.id).copied().unwrap_or(0);
+                    let freq = if use_frecency {
+                        guard.frecency.get(&app.id).copied().unwrap_or(0)
+                    } else {
+                        0
+                    };
                     Some((idx, score, freq))
                 })
                 .collect();
@@ -408,7 +447,9 @@ impl LauncherPanel {
                 guard.meta_label.clone(),
                 total_matches,
                 guard.show_descriptions,
+                guard.show_exec_hint,
                 guard.show_icons,
+                guard.icon_size_px,
                 entries,
             )
         };
@@ -427,7 +468,14 @@ impl LauncherPanel {
 
         let mut built_rows = Vec::with_capacity(entries_to_render.len());
         for (row_pos, entry) in entries_to_render {
-            let row = build_app_row(&entry, row_pos == 0, show_desc, show_icons);
+            let row = build_app_row(
+                &entry,
+                row_pos == 0,
+                show_desc,
+                show_exec_hint,
+                show_icons,
+                icon_size_px,
+            );
             let p_click = self.clone();
             let click = gtk4::GestureClick::new();
             click.connect_released(move |_, _, _, _| {
@@ -501,7 +549,9 @@ fn build_app_row(
     entry: &AppEntry,
     selected: bool,
     show_desc: bool,
+    show_exec_hint: bool,
     show_icons: bool,
+    icon_size_px: i32,
 ) -> gtk4::Box {
     let text_col = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
@@ -534,6 +584,19 @@ fn build_app_row(
         text_col.append(&desc_lbl);
     }
 
+    if show_exec_hint {
+        let exec_lbl = gtk4::Label::builder()
+            .label(&entry.id)
+            .hexpand(true)
+            .halign(gtk4::Align::Start)
+            .xalign(0.0)
+            .width_chars(0)
+            .ellipsize(gtk4::pango::EllipsizeMode::End)
+            .css_classes(["launcher-exec-hint"])
+            .build();
+        text_col.append(&exec_lbl);
+    }
+
     let row = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
         .spacing(12)
@@ -546,9 +609,10 @@ fn build_app_row(
         .build();
     row.set_cursor_from_name(Some("pointer"));
     if show_icons {
+        let chip_sz = (icon_size_px + 12).max(28);
         let icon_chip = gtk4::Box::builder()
-            .width_request(36)
-            .height_request(36)
+            .width_request(chip_sz)
+            .height_request(chip_sz)
             .hexpand(false)
             .vexpand(false)
             .halign(gtk4::Align::Center)
@@ -559,17 +623,17 @@ fn build_app_row(
         let icon = match &entry.icon {
             Some(gicon) => gtk4::Image::builder()
                 .gicon(gicon)
-                .pixel_size(22)
-                .width_request(36)
-                .height_request(36)
+                .pixel_size(icon_size_px)
+                .width_request(chip_sz)
+                .height_request(chip_sz)
                 .halign(gtk4::Align::Center)
                 .valign(gtk4::Align::Center)
                 .build(),
             None => gtk4::Image::builder()
                 .icon_name("application-x-executable-symbolic")
-                .pixel_size(20)
-                .width_request(36)
-                .height_request(36)
+                .pixel_size(icon_size_px)
+                .width_request(chip_sz)
+                .height_request(chip_sz)
                 .halign(gtk4::Align::Center)
                 .valign(gtk4::Align::Center)
                 .build(),

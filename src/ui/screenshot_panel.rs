@@ -19,7 +19,10 @@ struct ScreenshotPanelInner {
     window: gtk4::ApplicationWindow,
     anim_box: AnimBox,
     card: gtk4::Box,
+    rows: Vec<(ScreenshotMode, gtk4::Box)>,
     capture_delay_ms: u64,
+    close_on_backdrop_click: bool,
+    close_on_escape: bool,
     is_open: bool,
     on_open_changed: Rc<dyn Fn(bool)>,
 }
@@ -118,7 +121,10 @@ impl ScreenshotPanel {
             window: window.clone(),
             anim_box: anim_box.clone(),
             card: card.clone(),
+            rows: Vec::new(),
             capture_delay_ms: CAPTURE_DELAY_MS,
+            close_on_backdrop_click: true,
+            close_on_escape: true,
             is_open: false,
             on_open_changed: Rc::new(on_open_changed),
         }));
@@ -163,6 +169,7 @@ impl ScreenshotPanel {
             });
             row.add_controller(click);
             options.append(&row);
+            panel.inner.borrow_mut().rows.push((mode, row));
         }
         card.append(&options);
 
@@ -194,6 +201,9 @@ impl ScreenshotPanel {
         let card_ref = card.clone();
         let backdrop_ref = backdrop.clone();
         click_outside.connect_pressed(move |_, _, x, y| {
+            if !panel_for_backdrop.inner.borrow().close_on_backdrop_click {
+                return;
+            }
             let inside_card = card_ref
                 .compute_bounds(&backdrop_ref)
                 .is_some_and(|bounds| bounds.contains_point(&graphene::Point::new(x as f32, y as f32)));
@@ -206,7 +216,7 @@ impl ScreenshotPanel {
         let key_ctrl = gtk4::EventControllerKey::new();
         let panel_for_key = panel.clone();
         key_ctrl.connect_key_pressed(move |_, key, _, _| {
-            if key == gdk::Key::Escape {
+            if key == gdk::Key::Escape && panel_for_key.inner.borrow().close_on_escape {
                 panel_for_key.close();
                 glib::Propagation::Stop
             } else {
@@ -219,21 +229,36 @@ impl ScreenshotPanel {
     }
 
     pub fn apply_config(&self, config: &crate::config::Config) {
-        let (anim_box, card) = {
+        let shot = &config.panels.screenshot;
+        let common = &config.panels.common;
+        let (anim_box, card, rows) = {
             let mut guard = self.inner.borrow_mut();
-            guard.capture_delay_ms = config.screenshot.capture_delay_ms;
-            (guard.anim_box.clone(), guard.card.clone())
+            guard.capture_delay_ms = shot.close_before_capture_delay_ms;
+            guard.close_on_backdrop_click = common.close_on_backdrop_click;
+            guard.close_on_escape = common.close_on_escape;
+            (guard.anim_box.clone(), guard.card.clone(), guard.rows.clone())
         };
+        for (mode, row) in rows {
+            let show = match mode {
+                ScreenshotMode::Area => shot.show_area,
+                ScreenshotMode::Window => shot.show_window,
+                ScreenshotMode::Screen => shot.show_screen,
+            };
+            row.set_visible(show);
+        }
         let panel_anim = config.animations.resolve_panel(
             "screenshot",
-            config.bar.position == BarPosition::Bottom,
-            0.78,
+            config.bar.position == BarPosition::Bottom || shot.anchor.is_bottom(),
+            shot.anchor.origin_x(),
         );
         crate::ui::apply_anim_overlay_layout(
             &anim_box,
             &card,
             config.bar.position,
-            config.screenshot.panel_width,
+            shot.anchor,
+            shot.width_px,
+            common.edge_margin_px,
+            common.gap_from_bar_px,
             panel_anim,
         );
     }
@@ -252,7 +277,6 @@ impl ScreenshotPanel {
             )
         };
 
-        anim_box.set_margin_top(0);
         window.set_keyboard_mode(KeyboardMode::OnDemand);
         window.set_visible(true);
         on_open_changed(true);

@@ -2,8 +2,12 @@ pub mod types;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use gtk4::gdk::{self, prelude::TextureExt};
 use gtk4::gio::{self, prelude::*};
 use gtk4::glib;
 
@@ -45,6 +49,7 @@ struct TrayInner {
     _reg_id: Option<gio::RegistrationId>,
     _subs: Vec<gio::SignalSubscription>,
     items: HashMap<String, TrayItem>,
+    pixmap_files: HashMap<String, PathBuf>,
     on_change: TrayChangeCb,
 }
 
@@ -62,6 +67,7 @@ impl TrayHost {
             _reg_id: None,
             _subs: Vec::new(),
             items: HashMap::new(),
+            pixmap_files: HashMap::new(),
             on_change: Rc::new(on_change),
         }));
 
@@ -167,6 +173,40 @@ impl TrayHost {
         self.inner.borrow_mut()._owner_id = Some(owner_id);
     }
 
+    pub fn shutdown(&self) {
+        let files: Vec<PathBuf> = {
+            let mut guard = self.inner.borrow_mut();
+            guard._subs.clear();
+            guard._owner_id.take();
+            guard._reg_id.take();
+            guard.conn.take();
+            guard.items.clear();
+            guard.pixmap_files.drain().map(|(_, p)| p).collect()
+        };
+        for p in files {
+            let _ = fs::remove_file(p);
+        }
+        let dir = tray_runtime_dir();
+        if dir.is_dir() {
+            let _ = fs::remove_dir(&dir);
+        }
+    }
+
+    pub fn find_item(&self, key: &str) -> Option<TrayItem> {
+        let guard = self.inner.borrow();
+        guard
+            .items
+            .values()
+            .find(|it| it.id == key || it.service == key || it.bus_name == key)
+            .or_else(|| {
+                guard
+                    .items
+                    .values()
+                    .find(|it| it.id.eq_ignore_ascii_case(key))
+            })
+            .cloned()
+    }
+
     pub fn activate(&self, item: &TrayItem) {
         let Some(conn) = self.inner.borrow().conn.clone() else {
             return;
@@ -181,6 +221,29 @@ impl TrayHost {
                     &path,
                     ITEM_IFACE,
                     "Activate",
+                    Some(&params),
+                    None,
+                    gio::DBusCallFlags::NONE,
+                    1500,
+                )
+                .await;
+        });
+    }
+
+    pub fn secondary_activate(&self, item: &TrayItem) {
+        let Some(conn) = self.inner.borrow().conn.clone() else {
+            return;
+        };
+        let bus = item.bus_name.clone();
+        let path = item.object_path.clone();
+        glib::spawn_future_local(async move {
+            let params = (0i32, 0i32).to_variant();
+            let _ = conn
+                .call_future(
+                    Some(&bus),
+                    &path,
+                    ITEM_IFACE,
+                    "SecondaryActivate",
                     Some(&params),
                     None,
                     gio::DBusCallFlags::NONE,
@@ -326,19 +389,35 @@ impl TrayHost {
         });
     }
 
-    fn upsert_item(&self, item: TrayItem) {
-        let (list, cb) = {
+    fn upsert_item(&self, mut item: TrayItem) {
+        let (old_file, list, cb) = {
             let mut guard = self.inner.borrow_mut();
+            let mut old_file = None;
+            if let Some(ref pixmap) = item.icon_pixmap
+                && let Some(path) = write_pixmap_png(&item.id, &item.service, pixmap)
+            {
+                item.icon_path = Some(path.display().to_string());
+                if let Some(prev) = guard.pixmap_files.insert(item.service.clone(), path.clone())
+                    && prev != path
+                {
+                    old_file = Some(prev);
+                }
+            } else if item.icon_path.is_none() {
+                old_file = guard.pixmap_files.remove(&item.service);
+            }
             guard.items.insert(item.service.clone(), item);
             let mut list: Vec<TrayItem> = guard.items.values().cloned().collect();
             list.sort_by_key(|a| a.title.to_lowercase());
-            (list, Rc::clone(&guard.on_change))
+            (old_file, list, Rc::clone(&guard.on_change))
         };
+        if let Some(p) = old_file {
+            let _ = fs::remove_file(p);
+        }
         cb(&list);
     }
 
     fn remove_by_bus(&self, bus_name: &str) {
-        let (removed, list, conn, cb) = {
+        let (removed, old_files, list, conn, cb) = {
             let mut guard = self.inner.borrow_mut();
             let keys: Vec<String> = guard
                 .items
@@ -349,13 +428,26 @@ impl TrayHost {
             if keys.is_empty() {
                 return;
             }
+            let mut old_files = Vec::new();
             for k in &keys {
                 guard.items.remove(k);
+                if let Some(p) = guard.pixmap_files.remove(k) {
+                    old_files.push(p);
+                }
             }
             let mut list: Vec<TrayItem> = guard.items.values().cloned().collect();
             list.sort_by_key(|a| a.title.to_lowercase());
-            (keys, list, guard.conn.clone(), Rc::clone(&guard.on_change))
+            (
+                keys,
+                old_files,
+                list,
+                guard.conn.clone(),
+                Rc::clone(&guard.on_change),
+            )
         };
+        for p in old_files {
+            let _ = fs::remove_file(p);
+        }
         if let Some(conn) = conn {
             for svc in removed {
                 let _ = conn.emit_signal(
@@ -437,6 +529,7 @@ fn parse_sni_properties(bus_name: String, object_path: String, dict: &glib::Vari
         tooltip = display_title.clone();
     }
 
+    let icon_path = resolve_local_icon_path(&icon_name, icon_theme_path.as_deref());
     let service = format!("{bus_name}{object_path}");
     TrayItem {
         service,
@@ -447,9 +540,78 @@ fn parse_sni_properties(bus_name: String, object_path: String, dict: &glib::Vari
         icon_name,
         icon_theme_path,
         icon_pixmap,
+        icon_path,
         tooltip,
         menu_path,
     }
+}
+
+fn tray_runtime_dir() -> PathBuf {
+    if let Some(runtime) = env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+        return PathBuf::from(runtime).join("ashell-tray");
+    }
+    PathBuf::from(format!("/tmp/ashell-tray-{}", unsafe { libc::geteuid() }))
+}
+
+pub fn sanitize_tray_filename(id: &str, fallback: &str) -> String {
+    let raw = if id.trim().is_empty() { fallback } else { id.trim() };
+    let clean: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if clean.is_empty() {
+        "tray-item".to_owned()
+    } else {
+        clean
+    }
+}
+
+fn resolve_local_icon_path(icon_name: &str, theme_dir: Option<&str>) -> Option<String> {
+    let trimmed = icon_name.trim();
+    if !trimmed.is_empty() {
+        let p = Path::new(trimmed);
+        if p.is_file() {
+            return Some(p.display().to_string());
+        }
+        if let Some(dir) = theme_dir.filter(|s| !s.trim().is_empty()) {
+            let base = Path::new(dir);
+            for cand in [
+                base.join(trimmed),
+                base.join(format!("{trimmed}.png")),
+                base.join(format!("{trimmed}.svg")),
+                base.join(format!("{trimmed}.xpm")),
+            ] {
+                if cand.is_file() {
+                    return Some(cand.display().to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn write_pixmap_png(id: &str, service: &str, pixmap: &TrayPixmap) -> Option<PathBuf> {
+    let dir = tray_runtime_dir();
+    fs::create_dir_all(&dir).ok()?;
+    let stem = sanitize_tray_filename(id, service);
+    let path = dir.join(format!("{stem}.png"));
+    let bytes = glib::Bytes::from(&pixmap.rgba);
+    let stride = (pixmap.width as usize).saturating_mul(4);
+    let tex = gdk::MemoryTexture::new(
+        pixmap.width,
+        pixmap.height,
+        gdk::MemoryFormat::R8g8b8a8,
+        &bytes,
+        stride,
+    );
+    tex.save_to_png(&path).ok()?;
+    Some(path)
 }
 
 /// Converts a StatusNotifierItem `IconPixmap` (`a(iiay)` in big-endian ARGB32)
@@ -590,5 +752,11 @@ mod tests {
         assert_eq!(best.width, 2);
         assert_eq!(best.height, 2);
         assert_eq!(&best.rgba[0..4], &[0xAA, 0xBB, 0xCC, 0xFF]);
+    }
+
+    #[test]
+    fn sanitizes_tray_pixmap_filename_safely() {
+        assert_eq!(sanitize_tray_filename("../spotify:1", "svc"), "___spotify_1");
+        assert_eq!(sanitize_tray_filename("", "org.kde.StatusNotifierItem/1"), "org_kde_StatusNotifierItem_1");
     }
 }

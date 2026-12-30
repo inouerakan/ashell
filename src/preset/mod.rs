@@ -1,20 +1,118 @@
 pub mod builtin;
+pub mod trust;
 
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
 use crate::anim::AnimationsConfig;
 use crate::anim::shader::gl_runner::wrap_fragment_shader;
-use crate::config::Config;
+use crate::config::{Config, PresetMode};
 use crate::engine::loader::{
     LoadedBundle, default_declarative_dirs, load_bundle_from_dirs, load_bundle_from_paths,
 };
 use crate::engine::template::parse_file;
+use crate::ui::overlay::OverlayId;
 
 pub use builtin::{BUILTIN_PRESET_NAME, scaffold_preset};
+
+/// Native v0.3 UI components replaced by an `override`-mode preset.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReplacedComponents {
+    pub bar: bool,
+    pub osd: bool,
+    pub toasts: bool,
+    pub wallpaper: bool,
+    pub wifi: bool,
+    pub bluetooth: bool,
+    pub clipboard: bool,
+    pub screenshot: bool,
+    pub control_center: bool,
+    pub session: bool,
+    pub launcher: bool,
+    pub notifications: bool,
+}
+
+impl ReplacedComponents {
+    pub fn all() -> Self {
+        Self {
+            bar: true,
+            osd: true,
+            toasts: true,
+            wallpaper: true,
+            wifi: true,
+            bluetooth: true,
+            clipboard: true,
+            screenshot: true,
+            control_center: true,
+            session: true,
+            launcher: true,
+            notifications: true,
+        }
+    }
+
+    pub fn is_overlay_replaced(&self, id: OverlayId) -> bool {
+        match id {
+            OverlayId::Wallpaper => self.wallpaper,
+            OverlayId::Wifi => self.wifi,
+            OverlayId::Clipboard => self.clipboard,
+            OverlayId::Screenshot => self.screenshot,
+            OverlayId::ControlCenter => self.control_center,
+            OverlayId::Bluetooth => self.bluetooth,
+            OverlayId::Session => self.session,
+            OverlayId::Launcher => self.launcher,
+            OverlayId::Notifications => self.notifications,
+        }
+    }
+}
+
+/// Computes which native v0.3 components should be hidden/suppressed for a loaded preset.
+/// In [`PresetMode::Extend`] nothing is replaced; in [`PresetMode::Override`], entries from
+/// `manifest.replaces` apply and providing `widgets/bar.xml` automatically replaces `"bar"`.
+pub fn resolve_replaced_components(
+    manifest: &PresetManifest,
+    bundle: &LoadedBundle,
+    effective_mode: PresetMode,
+) -> ReplacedComponents {
+    if effective_mode == PresetMode::Extend {
+        return ReplacedComponents::default();
+    }
+
+    let mut replaced = ReplacedComponents::default();
+    for raw in &manifest.replaces {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "all" => return ReplacedComponents::all(),
+            "bar" => replaced.bar = true,
+            "osd" => replaced.osd = true,
+            "toast" | "toasts" => replaced.toasts = true,
+            "wallpaper" => replaced.wallpaper = true,
+            "wifi" => replaced.wifi = true,
+            "bluetooth" => replaced.bluetooth = true,
+            "clipboard" => replaced.clipboard = true,
+            "screenshot" => replaced.screenshot = true,
+            "control-center" | "control_center" => replaced.control_center = true,
+            "session" => replaced.session = true,
+            "launcher" => replaced.launcher = true,
+            "notifications" | "notification" => replaced.notifications = true,
+            _ => {}
+        }
+    }
+
+    let has_bar_xml = bundle.widget_files.iter().any(|p| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("bar.xml"))
+    });
+    if has_bar_xml {
+        replaced.bar = true;
+    }
+
+    replaced
+}
 
 /// Metadata manifest stored in `presets/<name>/preset.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,6 +124,8 @@ pub struct PresetManifest {
     pub author: String,
     pub description: String,
     pub min_ashell_version: String,
+    pub mode: PresetMode,
+    pub replaces: Vec<String>,
     pub entry_widgets: Vec<String>,
     pub style: String,
     pub animations: String,
@@ -105,12 +205,214 @@ pub fn save_preset_name(name: &str) -> Result<(), String> {
 /// Determines the active preset name: explicit `config.json` `preset` takes precedence,
 /// then persisted state from `ashell preset use`, then built-in `pastel-bento`.
 pub fn resolve_active_preset_name(cfg: &Config) -> String {
-    if let Some(ref explicit) = cfg.preset
+    if let Some(ref explicit) = cfg.preset.name
         && let Ok(valid) = validate_preset_name(explicit)
     {
         return valid;
     }
     load_saved_preset_name().unwrap_or_else(|| BUILTIN_PRESET_NAME.to_owned())
+}
+
+/// Parses a relaxed semver string (`"0.4.0"`, `"v0.4.1"`, `"1.2"`, `"1.2.3-rc.1"`)
+/// into `(major, minor, patch)`.
+pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
+    let trimmed = raw.trim().trim_start_matches(['v', 'V']);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let core = trimmed.split(['-', '+']).next()?;
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    let patch = parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    Some((major, minor, patch))
+}
+
+/// Checks whether `current_ver` satisfies `min_ver`. Empty `min_ver` passes cleanly.
+pub fn check_min_version(min_ver: &str, current_ver: &str) -> Result<(), String> {
+    let trimmed = min_ver.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let min = parse_semver(trimmed)
+        .ok_or_else(|| format!("min_ashell_version tidak valid: '{trimmed}'"))?;
+    let cur = parse_semver(current_ver)
+        .ok_or_else(|| format!("versi ashell saat ini tidak valid: '{current_ver}'"))?;
+    if cur < min {
+        Err(format!(
+            "preset membutuhkan ashell >= {}.{}.{} (versi saat ini {}.{}.{})",
+            min.0, min.1, min.2, cur.0, cur.1, cur.2
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+/// Extracts a default preset directory name from a git URL (stripping trailing `/` and `.git`).
+pub fn derive_preset_name_from_url(url: &str) -> Result<String, String> {
+    let trimmed = url.trim().trim_end_matches('/');
+    let last = trimmed
+        .rsplit(['/', ':'])
+        .next()
+        .unwrap_or("")
+        .strip_suffix(".git")
+        .or_else(|| trimmed.rsplit(['/', ':']).next())
+        .unwrap_or("");
+    validate_preset_name(last)
+}
+
+#[derive(Debug, Clone)]
+pub struct InstalledPresetSummary {
+    pub name: String,
+    pub path: PathBuf,
+    pub hash: String,
+    pub audit_entries: Vec<trust::CommandAuditEntry>,
+}
+
+/// Clones a community preset repository (`--depth 1`) into a temp directory, validates
+/// `preset.json`, `min_ashell_version`, XML, CSS, and GLSL, and installs it cleanly into
+/// `~/.config/ashell/presets/<name>`.
+pub fn install_preset_from_git(
+    url: &str,
+    custom_name: Option<&str>,
+) -> Result<InstalledPresetSummary, Vec<String>> {
+    let trimmed_url = url.trim();
+    if trimmed_url.is_empty() || trimmed_url.starts_with('-') {
+        return Err(vec!["URL git tidak valid".to_owned()]);
+    }
+    let name = match custom_name {
+        Some(n) => validate_preset_name(n).map_err(|e| vec![e])?,
+        None => derive_preset_name_from_url(trimmed_url).map_err(|e| vec![e])?,
+    };
+    if name == BUILTIN_PRESET_NAME {
+        return Err(vec![format!(
+            "tidak dapat menimpa preset built-in '{BUILTIN_PRESET_NAME}'"
+        )]);
+    }
+
+    let root = presets_root_dir();
+    let target = root.join(&name);
+    if target.exists() {
+        return Err(vec![format!(
+            "preset '{name}' sudah ada di {} (hapus dulu dengan `ashell preset remove {name}`)",
+            target.display()
+        )]);
+    }
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let tmp_dir = env::temp_dir().join(format!("ashell_preset_install_{name}_{nanos}"));
+
+    let output = Command::new("git")
+        .args(["clone", "--depth", "1", "--", trimmed_url])
+        .arg(&tmp_dir)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|err| vec![format!("gagal menjalankan git clone: {err}")])?;
+
+    if !output.status.success() {
+        let _ = fs::remove_dir_all(&tmp_dir);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(vec![format!("git clone gagal: {}", stderr.trim())]);
+    }
+
+    let virtual_root = env::temp_dir().join(format!("ashell_preset_stage_{nanos}"));
+    let staged_dir = virtual_root.join(&name);
+    if let Err(err) = fs::create_dir_all(&virtual_root) {
+        let _ = fs::remove_dir_all(&tmp_dir);
+        return Err(vec![format!("gagal membuat direktori staging: {err}")]);
+    }
+    if let Err(err) = move_dir(&tmp_dir, &staged_dir) {
+        let _ = fs::remove_dir_all(&tmp_dir);
+        let _ = fs::remove_dir_all(&virtual_root);
+        return Err(vec![format!("gagal memindahkan staging preset: {err}")]);
+    }
+
+    let loaded = match load_preset_from(&name, &virtual_root, &[], &[]) {
+        Ok(l) => l,
+        Err(errs) => {
+            let _ = fs::remove_dir_all(&virtual_root);
+            return Err(errs);
+        }
+    };
+
+    let audit_entries = trust::audit_preset_commands(&loaded.bundle);
+    let hash = trust::compute_preset_hash(Some(&staged_dir), &loaded.bundle);
+
+    if let Err(err) = fs::create_dir_all(&root) {
+        let _ = fs::remove_dir_all(&virtual_root);
+        return Err(vec![format!(
+            "gagal membuat direktori preset {}: {err}",
+            root.display()
+        )]);
+    }
+    let _ = fs::remove_dir_all(staged_dir.join(".git"));
+    if let Err(err) = move_dir(&staged_dir, &target) {
+        let _ = fs::remove_dir_all(&virtual_root);
+        return Err(vec![format!(
+            "gagal memasang preset ke {}: {err}",
+            target.display()
+        )]);
+    }
+    let _ = fs::remove_dir_all(&virtual_root);
+
+    Ok(InstalledPresetSummary {
+        name,
+        path: target,
+        hash,
+        audit_entries,
+    })
+}
+
+/// Removes a user preset directory, clears its trust entry, and falls back to `pastel-bento`
+/// if it was the persisted active preset. Returns `Ok(true)` when fallback occurred.
+pub fn remove_preset(name: &str) -> Result<bool, String> {
+    let valid = validate_preset_name(name)?;
+    if valid == BUILTIN_PRESET_NAME {
+        return Err(format!(
+            "preset built-in '{BUILTIN_PRESET_NAME}' tidak dapat dihapus"
+        ));
+    }
+    let target = presets_root_dir().join(&valid);
+    if !target.is_dir() {
+        return Err(format!(
+            "preset '{valid}' tidak ditemukan di {}",
+            target.display()
+        ));
+    }
+    fs::remove_dir_all(&target)
+        .map_err(|err| format!("gagal menghapus {}: {err}", target.display()))?;
+    let _ = trust::revoke_preset_trust(&valid);
+    let was_active = load_saved_preset_name().as_deref() == Some(valid.as_str());
+    if was_active {
+        let _ = save_preset_name(BUILTIN_PRESET_NAME);
+    }
+    Ok(was_active)
+}
+
+fn move_dir(src: &Path, dst: &Path) -> Result<(), std::io::Error> {
+    if fs::rename(src, dst).is_ok() {
+        return Ok(());
+    }
+    copy_dir_recursive(src, dst)?;
+    fs::remove_dir_all(src)
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), std::io::Error> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        if ty.is_dir() {
+            copy_dir_recursive(&from, &to)?;
+        } else {
+            fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
 }
 
 pub fn validate_preset_name(raw: &str) -> Result<String, String> {
@@ -200,8 +502,19 @@ fn read_manifest_or_default(dir: &Path, dir_name: &str) -> PresetManifest {
 /// Loads & validates a preset atomically in memory (including manifest, `animations.json`,
 /// `style.css`, `shaders/*.glsl`, preset `components/` & `widgets/`, plus user personal widgets).
 pub fn load_preset(name: &str) -> Result<LoadedPreset, Vec<String>> {
-    let (user_comp_dirs, user_widget_dirs) = default_declarative_dirs();
-    load_preset_from(name, &presets_root_dir(), &user_comp_dirs, &user_widget_dirs)
+    load_preset_with_options(name, true)
+}
+
+pub fn load_preset_with_options(
+    name: &str,
+    load_user_widgets: bool,
+) -> Result<LoadedPreset, Vec<String>> {
+    if load_user_widgets {
+        let (user_comp_dirs, user_widget_dirs) = default_declarative_dirs();
+        load_preset_from(name, &presets_root_dir(), &user_comp_dirs, &user_widget_dirs)
+    } else {
+        load_preset_from(name, &presets_root_dir(), &[], &[])
+    }
 }
 
 pub fn load_preset_from(
@@ -267,6 +580,11 @@ pub fn load_preset_from(
             ..PresetManifest::default()
         }
     };
+
+    if let Err(ver_err) = check_min_version(&manifest.min_ashell_version, env!("CARGO_PKG_VERSION"))
+    {
+        errors.push(format!("{}: {ver_err}", manifest_path.display()));
+    }
 
     // 2. Validate `animations.json` (if present).
     let anim_rel = if manifest.animations.trim().is_empty() {
@@ -806,6 +1124,98 @@ mod tests {
             "RSS grew unexpectedly after 10x preset reloads: +{delta_kb} KB"
         );
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolves_replaced_components_for_extend_override_and_bar_xml() {
+        let manifest = PresetManifest {
+            mode: PresetMode::Override,
+            replaces: vec!["osd".to_owned(), "control-center".to_owned()],
+            ..PresetManifest::default()
+        };
+        let bundle_with_bar = LoadedBundle {
+            widget_files: vec![PathBuf::from("/tmp/presets/vert/widgets/bar.xml")],
+            ..LoadedBundle::default()
+        };
+
+        // Extend mode never replaces native components.
+        let ext = resolve_replaced_components(&manifest, &bundle_with_bar, PresetMode::Extend);
+        assert_eq!(ext, ReplacedComponents::default());
+
+        // Override mode honors `replaces` and auto-replaces `bar` when `bar.xml` is provided.
+        let ovr = resolve_replaced_components(&manifest, &bundle_with_bar, PresetMode::Override);
+        assert!(ovr.bar);
+        assert!(ovr.osd);
+        assert!(ovr.control_center);
+        assert!(!ovr.wifi);
+        assert!(!ovr.toasts);
+
+        // `"all"` replaces every native component.
+        let all_manifest = PresetManifest {
+            mode: PresetMode::Override,
+            replaces: vec!["all".to_owned()],
+            ..PresetManifest::default()
+        };
+        assert_eq!(
+            resolve_replaced_components(&all_manifest, &LoadedBundle::default(), PresetMode::Override),
+            ReplacedComponents::all()
+        );
+    }
+
+    #[test]
+    fn config_preset_mode_override_takes_precedence_over_manifest_mode() {
+        let cfg_without_mode = Config::from_json_str(r#"{"preset": "vertical"}"#).unwrap();
+        assert_eq!(
+            cfg_without_mode.preset.effective_mode(PresetMode::Override),
+            PresetMode::Override
+        );
+
+        let cfg_explicit_extend =
+            Config::from_json_str(r#"{"preset": {"name": "vertical", "mode": "extend"}}"#)
+                .unwrap();
+        assert_eq!(
+            cfg_explicit_extend
+                .preset
+                .effective_mode(PresetMode::Override),
+            PresetMode::Extend
+        );
+    }
+
+    #[test]
+    fn checks_semver_min_ashell_version_and_url_derivation() {
+        assert_eq!(parse_semver("0.4.0"), Some((0, 4, 0)));
+        assert_eq!(parse_semver("v1.2.3-beta"), Some((1, 2, 3)));
+        assert_eq!(parse_semver("1.5"), Some((1, 5, 0)));
+        assert_eq!(parse_semver("bad"), None);
+
+        assert!(check_min_version("0.4.0", "0.4.0").is_ok());
+        assert!(check_min_version("0.3.9", "0.4.0").is_ok());
+        assert!(check_min_version("0.5.0", "0.4.0").is_err());
+        assert!(check_min_version("", "0.4.0").is_ok());
+
+        assert_eq!(
+            derive_preset_name_from_url("https://github.com/user/my-bar.git").unwrap(),
+            "my-bar"
+        );
+        assert_eq!(
+            derive_preset_name_from_url("git@github.com:user/bento_v2").unwrap(),
+            "bento_v2"
+        );
+    }
+
+    #[test]
+    fn rejects_preset_requiring_newer_ashell_version() {
+        let root = temp_root("semver_reject");
+        let pdir = root.join("future-preset");
+        fs::create_dir_all(&pdir).unwrap();
+        fs::write(
+            pdir.join("preset.json"),
+            r#"{"name":"future-preset","min_ashell_version":"99.0.0"}"#,
+        )
+        .unwrap();
+        let errs = load_preset_from("future-preset", &root, &[], &[]).unwrap_err();
+        assert!(errs.iter().any(|e| e.contains("99.0.0")));
         let _ = fs::remove_dir_all(&root);
     }
 }

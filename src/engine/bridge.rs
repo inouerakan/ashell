@@ -15,7 +15,8 @@ use crate::media::{MediaAction, MediaController, MediaState};
 use crate::niri::{IpcMessage, NiriEvent, ScreenshotMode, Window, Workspace};
 use crate::notifications::{Notification, NotificationDaemon};
 use crate::power::{BatteryState, PowerController, PowerProfileState};
-use crate::tray::TrayItem;
+use crate::services::ServiceKind;
+use crate::tray::{TrayHost, TrayItem};
 use crate::ui::clock::ClockSnapshot;
 use crate::ui::control_center::volume_icon_name;
 use crate::ui::osd::{OsdKind, OsdWindow};
@@ -31,6 +32,7 @@ use super::value::Value;
 pub fn publish_defaults(bus: &StateBus) {
     bus.set("shell.version", env!("CARGO_PKG_VERSION"));
     bus.set("shell.preset", "pastel-bento");
+    bus.set("shell.preset_trusted", true);
     bus.set("overlay.active", "");
 
     bus.set("niri.workspaces", Value::List(Vec::new()));
@@ -53,6 +55,30 @@ pub fn publish_defaults(bus: &StateBus) {
     publish_media(bus, &MediaState::default());
     publish_notifications(bus, 0, false, &[]);
     publish_tray(bus, &[]);
+    publish_config(bus, &Config::default());
+}
+
+/// Exposes key theme, bar, and accessibility tokens under `config.*` on [`StateBus`]
+/// so declarative XML widgets can follow user preferences automatically.
+pub fn publish_config(bus: &StateBus, cfg: &Config) {
+    bus.set("config.bar.height", i64::from(cfg.bar.height_px));
+    bus.set(
+        "config.bar.position",
+        match cfg.bar.position {
+            crate::config::BarPosition::Top => "top",
+            crate::config::BarPosition::Bottom => "bottom",
+        },
+    );
+    bus.set("config.bar.floating", cfg.bar.floating.enabled);
+    bus.set("config.typography.scale", cfg.typography.scale);
+    bus.set("config.theme.bg_surface", cfg.theme.colors.bg_surface.as_str());
+    bus.set("config.theme.ink_primary", cfg.theme.colors.ink_primary.as_str());
+    bus.set("config.theme.accent_sky", cfg.theme.colors.accent_sky.as_str());
+    bus.set("config.theme.accent_sage", cfg.theme.colors.accent_sage.as_str());
+    bus.set("config.theme.accent_butter", cfg.theme.colors.accent_butter.as_str());
+    bus.set("config.theme.accent_coral", cfg.theme.colors.accent_coral.as_str());
+    bus.set("config.animations.enabled", cfg.animations.enabled);
+    bus.set("config.animations.reduce_motion", cfg.animations.reduce_motion);
 }
 
 fn empty_window_map() -> Value {
@@ -355,6 +381,7 @@ pub fn publish_media(bus: &StateBus, state: &MediaState) {
     bus.set("media.title", state.title.as_str());
     bus.set("media.artist", state.artist.as_str());
     bus.set("media.art_url", state.art_url.as_str());
+    bus.set("media.art_url_raw", state.art_url_raw.as_str());
     bus.set("media.player", state.player_name.as_str());
     bus.set("media.bus_name", state.bus_name.as_str());
 }
@@ -395,6 +422,11 @@ pub fn publish_tray(bus: &StateBus, items: &[TrayItem]) {
             m.insert("service".to_owned(), Value::from(it.service.as_str()));
             m.insert("title".to_owned(), Value::from(it.title.as_str()));
             m.insert("icon_name".to_owned(), Value::from(it.icon_name.as_str()));
+            m.insert(
+                "icon_path".to_owned(),
+                Value::from(it.icon_path.as_deref().unwrap_or("")),
+            );
+            m.insert("has_menu".to_owned(), Value::Bool(it.menu_path.is_some()));
             Value::Map(m)
         })
         .collect();
@@ -413,6 +445,8 @@ pub struct ActionDeps {
     pub power: PowerController,
     pub media: MediaController,
     pub notifications: NotificationDaemon,
+    pub tray: TrayHost,
+    pub ensure_service: Rc<dyn Fn(ServiceKind)>,
     pub osd: OsdWindow,
     pub config: Rc<RefCell<Config>>,
 }
@@ -787,31 +821,114 @@ pub fn register_default_actions(bus: &StateBus, deps: ActionDeps) {
         });
     }
 
+    // ── tray.* ──
+    {
+        let tray = deps.tray.clone();
+        let ensure = Rc::clone(&deps.ensure_service);
+        bus.register_action_checked("tray.activate", move |args| {
+            let id = args
+                .first()
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "tray.activate membutuhkan id item tray".to_owned())?;
+            ensure(ServiceKind::Tray);
+            if let Some(item) = tray.find_item(id) {
+                tray.activate(&item);
+                Ok(())
+            } else {
+                Err(format!("item tray '{id}' tidak ditemukan"))
+            }
+        });
+    }
+    {
+        let tray = deps.tray.clone();
+        let ensure = Rc::clone(&deps.ensure_service);
+        bus.register_action_checked("tray.secondary_activate", move |args| {
+            let id = args
+                .first()
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "tray.secondary_activate membutuhkan id item tray".to_owned())?;
+            ensure(ServiceKind::Tray);
+            if let Some(item) = tray.find_item(id) {
+                tray.secondary_activate(&item);
+                Ok(())
+            } else {
+                Err(format!("item tray '{id}' tidak ditemukan"))
+            }
+        });
+    }
+    {
+        let tray = deps.tray.clone();
+        let ensure = Rc::clone(&deps.ensure_service);
+        let fallback_win = deps.bar_window.clone();
+        bus.register_action_checked("tray.menu", move |args| {
+            let id = args
+                .first()
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "tray.menu membutuhkan id item tray".to_owned())?;
+            ensure(ServiceKind::Tray);
+            let Some(item) = tray.find_item(id) else {
+                return Err(format!("item tray '{id}' tidak ditemukan"));
+            };
+            if item.menu_path.is_none() {
+                return Ok(());
+            }
+            let tray_cb = tray.clone();
+            let item_cb = item.clone();
+            let anchor_opt = super::compiler::last_clicked_widget();
+            let fb = fallback_win.clone();
+            tray.fetch_menu(&item, move |entries| {
+                if entries.is_empty() {
+                    return;
+                }
+                if let Some(ref w) = anchor_opt
+                    && w.is_mapped()
+                {
+                    crate::ui::show_tray_menu(w, &tray_cb, &item_cb, &entries);
+                } else if fb.is_mapped() {
+                    crate::ui::show_tray_menu(&fb, &tray_cb, &item_cb, &entries);
+                }
+            });
+            Ok(())
+        });
+    }
+
     // ── shell.* ──
-    bus.register_action_checked("shell.spawn", |args| {
-        let cmd = args
-            .first()
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| "shell.spawn membutuhkan perintah string".to_owned())?;
-        // Use GLib Subprocess so GLib's child watch automatically reaps the child (zero zombies).
-        gio::Subprocess::newv(
-            &[
-                std::ffi::OsStr::new("sh"),
-                std::ffi::OsStr::new("-c"),
-                std::ffi::OsStr::new(cmd),
-            ],
-            gio::SubprocessFlags::STDOUT_SILENCE | gio::SubprocessFlags::STDERR_SILENCE,
-        )
-        .map_err(|err| format!("shell.spawn gagal: {err}"))?;
-        Ok(())
-    });
+    {
+        let bus_s = bus.clone();
+        bus.register_action_checked("shell.spawn", move |args| {
+            if matches!(bus_s.get("shell.preset_trusted"), Value::Bool(false)) {
+                return Err(
+                    "shell.spawn diblokir: preset belum di-trust (jalankan `ashell preset trust <nama>`)"
+                        .to_owned(),
+                );
+            }
+            let cmd = args
+                .first()
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "shell.spawn membutuhkan perintah string".to_owned())?;
+            // Use GLib Subprocess so GLib's child watch automatically reaps the child (zero zombies).
+            gio::Subprocess::newv(
+                &[
+                    std::ffi::OsStr::new("sh"),
+                    std::ffi::OsStr::new("-c"),
+                    std::ffi::OsStr::new(cmd),
+                ],
+                gio::SubprocessFlags::STDOUT_SILENCE | gio::SubprocessFlags::STDERR_SILENCE,
+            )
+            .map_err(|err| format!("shell.spawn gagal: {err}"))?;
+            Ok(())
+        });
+    }
 
     {
         let cfg = Rc::clone(&deps.config);
         bus.register_action("shell.lock", move |_| {
-            let cmd = cfg.borrow().session.lock_command.clone();
+            let cmd = cfg.borrow().panels.session.lock_command.clone();
             crate::ui::session_panel::run_lock_command(&cmd);
         });
     }
@@ -927,6 +1044,7 @@ mod tests {
                 title: "Starlight".to_owned(),
                 artist: "Muse".to_owned(),
                 art_url: String::new(),
+                art_url_raw: String::new(),
                 playing: true,
             },
         );
@@ -952,6 +1070,49 @@ mod tests {
                 .eval(&bus, &scope)
                 .unwrap(),
             Value::from("pause")
+        );
+    }
+
+    #[test]
+    fn publish_tray_exposes_icon_path_and_has_menu_for_dsl() {
+        let bus = StateBus::new();
+        publish_defaults(&bus);
+        publish_tray(
+            &bus,
+            &[TrayItem {
+                service: ":1.42/StatusNotifierItem".to_owned(),
+                bus_name: ":1.42".to_owned(),
+                object_path: "/StatusNotifierItem".to_owned(),
+                id: "spotify".to_owned(),
+                title: "Spotify".to_owned(),
+                icon_name: "spotify-client".to_owned(),
+                icon_theme_path: None,
+                icon_pixmap: None,
+                icon_path: Some("/run/user/1000/ashell-tray/spotify.png".to_owned()),
+                tooltip: "Spotify".to_owned(),
+                menu_path: Some("/MenuBar".to_owned()),
+            }],
+        );
+        let items = bus.get("tray.items");
+        let list = match items {
+            Value::List(v) => v,
+            other => panic!("expected tray.items list, got {other:?}"),
+        };
+        assert_eq!(list.len(), 1);
+        let scope = EvalScope::empty().with_local("item", list[0].clone());
+        assert_eq!(
+            Expr::parse("item.icon_path")
+                .unwrap()
+                .eval(&bus, &scope)
+                .unwrap(),
+            Value::from("/run/user/1000/ashell-tray/spotify.png")
+        );
+        assert_eq!(
+            Expr::parse("item.has_menu")
+                .unwrap()
+                .eval(&bus, &scope)
+                .unwrap(),
+            Value::Bool(true)
         );
     }
 }

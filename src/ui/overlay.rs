@@ -60,6 +60,7 @@ struct OverlayEntry {
 struct CoordinatorInner {
     active: Option<OverlayId>,
     overlays: HashMap<OverlayId, OverlayEntry>,
+    disabled: std::collections::HashSet<OverlayId>,
     listeners: Vec<ChangeFn>,
 }
 
@@ -99,10 +100,26 @@ impl OverlayCoordinator {
         }
     }
 
+    pub fn set_disabled(&self, id: OverlayId, disabled: bool) {
+        let close_if_active = {
+            let mut inner = self.inner.borrow_mut();
+            if disabled {
+                inner.disabled.insert(id);
+                inner.active == Some(id)
+            } else {
+                inner.disabled.remove(&id);
+                false
+            }
+        };
+        if close_if_active {
+            self.close(id);
+        }
+    }
+
     pub fn open(&self, id: OverlayId, bar_height: i32) {
         let (to_close, to_open, next_active, listeners) = {
             let mut inner = self.inner.borrow_mut();
-            if inner.active == Some(id) {
+            if inner.active == Some(id) || inner.disabled.contains(&id) {
                 return;
             }
             let prev = inner

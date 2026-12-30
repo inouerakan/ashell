@@ -11,6 +11,7 @@ mod niri;
 mod notifications;
 mod power;
 mod preset;
+mod services;
 mod tray;
 mod ui;
 mod util;
@@ -32,6 +33,7 @@ use brightness::BrightnessController;
 use config::{BarPosition, Config};
 use media::{MediaAction, MediaController};
 use notifications::NotifEvent;
+use services::{ServiceKind, ServiceManager};
 use ui::osd::{OsdKind, OsdWindow};
 use ui::overlay::{OverlayCoordinator, OverlayId};
 
@@ -49,6 +51,7 @@ struct AppState {
     declarative: engine::DeclarativeHost,
     apply_preset: ApplyPresetFn,
     reload_all: ReloadAllFn,
+    ensure_service: Rc<dyn Fn(ServiceKind)>,
     audio_tx: Sender<AudioCommand>,
     brightness: BrightnessController,
     media: MediaController,
@@ -110,6 +113,23 @@ fn try_handle_local_cli(args: &[String]) -> Option<glib::ExitCode> {
             let watch = matches!(flag, Some("--watch" | "-w"));
             Some(engine::inspect::run_inspect_cli(watch))
         }
+        ("config", Some("dump")) => {
+            let cfg = Config::load();
+            match cfg.to_pretty_json() {
+                Ok(json) => {
+                    println!("{json}");
+                    Some(glib::ExitCode::SUCCESS)
+                }
+                Err(err) => {
+                    eprintln!("ashell: gagal menserialisasi config: {err}");
+                    Some(glib::ExitCode::FAILURE)
+                }
+            }
+        }
+        ("config", _) => {
+            eprintln!("ashell: subcommand config tidak dikenal (pakai: ashell config dump)");
+            Some(glib::ExitCode::FAILURE)
+        }
         ("preset", Some("list")) => Some(run_preset_list()),
         ("preset", Some("init")) => {
             let Some(name) = args.get(2).map(String::as_str) else {
@@ -118,18 +138,58 @@ fn try_handle_local_cli(args: &[String]) -> Option<glib::ExitCode> {
             };
             Some(run_preset_init(name))
         }
+        ("preset", Some("install")) => Some(run_preset_install(&args[2..])),
+        ("preset", Some("remove")) => {
+            let Some(name) = args.get(2).map(String::as_str) else {
+                eprintln!("ashell: pemakaian: ashell preset remove <nama>");
+                return Some(glib::ExitCode::FAILURE);
+            };
+            if engine::inspect::inspect_socket_path().exists() {
+                None
+            } else {
+                Some(run_preset_remove_local(name))
+            }
+        }
+        ("preset", Some("trust")) => {
+            let Some(name) = args.get(2).map(String::as_str) else {
+                eprintln!("ashell: pemakaian: ashell preset trust <nama>");
+                return Some(glib::ExitCode::FAILURE);
+            };
+            let code = run_preset_trust(name);
+            if code == glib::ExitCode::SUCCESS && engine::inspect::inspect_socket_path().exists() {
+                None
+            } else {
+                Some(code)
+            }
+        }
         ("preset", Some("use")) => {
             let Some(name) = args.get(2).map(String::as_str) else {
                 eprintln!("ashell: pemakaian: ashell preset use <nama>");
                 return Some(glib::ExitCode::FAILURE);
             };
             // Always validate locally first so broken presets fail fast in the caller's terminal.
-            if let Err(errors) = preset::load_preset(name) {
-                eprintln!("ashell: gagal memuat preset '{name}':");
-                for err in errors {
-                    eprintln!("  - {err}");
+            let loaded = match preset::load_preset_with_options(name, false) {
+                Ok(l) => l,
+                Err(errors) => {
+                    eprintln!("ashell: gagal memuat preset '{name}':");
+                    for err in errors {
+                        eprintln!("  - {err}");
+                    }
+                    return Some(glib::ExitCode::FAILURE);
                 }
-                return Some(glib::ExitCode::FAILURE);
+            };
+            let audit = preset::trust::audit_preset_commands(&loaded.bundle);
+            let hash = preset::trust::compute_preset_hash(loaded.root_dir.as_deref(), &loaded.bundle);
+            if !audit.is_empty()
+                && loaded.root_dir.is_some()
+                && loaded.manifest.name != preset::BUILTIN_PRESET_NAME
+                && !preset::trust::is_preset_trusted(&loaded.manifest.name, &hash)
+            {
+                print_audit_entries(&loaded.manifest.name, &audit);
+                eprintln!(
+                    "ashell: eksekusi <source>/shell.spawn akan diblokir sampai Anda menjalankan `ashell preset trust {}`",
+                    loaded.manifest.name
+                );
             }
             // If no live instance is running, persist preset choice cleanly without launching UI.
             if !engine::inspect::inspect_socket_path().exists() {
@@ -151,7 +211,7 @@ fn try_handle_local_cli(args: &[String]) -> Option<glib::ExitCode> {
         }
         ("preset", _) => {
             eprintln!(
-                "ashell: subcommand preset tidak dikenal (pakai: ashell preset list | use <nama> | init <nama>)"
+                "ashell: subcommand preset tidak dikenal (pakai: ashell preset list | use <nama> | init <nama> | install <git-url> [nama] [--trust] | remove <nama> | trust <nama>)"
             );
             Some(glib::ExitCode::FAILURE)
         }
@@ -196,6 +256,139 @@ fn run_preset_init(name: &str) -> glib::ExitCode {
             println!("  Gunakan perintah:");
             println!("    ashell validate {}", target.display());
             println!("    ashell preset use {valid}");
+            glib::ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("ashell: {err}");
+            glib::ExitCode::FAILURE
+        }
+    }
+}
+
+fn print_audit_entries(name: &str, entries: &[preset::trust::CommandAuditEntry]) {
+    eprintln!(
+        "ashell: audit keamanan preset '{name}' menemukan {} perintah eksternal:",
+        entries.len()
+    );
+    for entry in entries {
+        eprintln!(
+            "  - [{}] {} => {}",
+            entry.kind.as_str(),
+            entry.origin,
+            entry.command
+        );
+    }
+}
+
+fn prompt_yes_no(question: &str) -> bool {
+    use std::io::{IsTerminal, Write};
+    if !std::io::stdin().is_terminal() {
+        return false;
+    }
+    print!("{question} [y/N]: ");
+    let _ = std::io::stdout().flush();
+    let mut answer = String::new();
+    if std::io::stdin().read_line(&mut answer).is_err() {
+        return false;
+    }
+    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
+fn run_preset_install(args: &[String]) -> glib::ExitCode {
+    let mut trust_now = false;
+    let mut positional: Vec<&str> = Vec::new();
+    for arg in args {
+        if arg == "--trust" {
+            trust_now = true;
+        } else {
+            positional.push(arg.as_str());
+        }
+    }
+    let Some(url) = positional.first().copied() else {
+        eprintln!("ashell: pemakaian: ashell preset install <git-url> [nama] [--trust]");
+        return glib::ExitCode::FAILURE;
+    };
+    let custom_name = positional.get(1).copied();
+
+    match preset::install_preset_from_git(url, custom_name) {
+        Ok(installed) => {
+            println!(
+                "ashell: preset '{}' terpasang di {}",
+                installed.name,
+                installed.path.display()
+            );
+            if !installed.audit_entries.is_empty() {
+                print_audit_entries(&installed.name, &installed.audit_entries);
+                let approved = trust_now
+                    || prompt_yes_no("Percayai dan izinkan perintah eksternal preset ini?");
+                if approved {
+                    if let Err(err) =
+                        preset::trust::trust_preset_hash(&installed.name, &installed.hash)
+                    {
+                        eprintln!("ashell: {err}");
+                        return glib::ExitCode::FAILURE;
+                    }
+                    println!("ashell: preset '{}' ditandai trusted", installed.name);
+                } else {
+                    println!(
+                        "ashell: preset dipasang tanpa trust (visual aktif, perintah diblokir). Jalankan `ashell preset trust {}` untuk menyetujui.",
+                        installed.name
+                    );
+                }
+            }
+            glib::ExitCode::SUCCESS
+        }
+        Err(errors) => {
+            eprintln!("ashell: gagal install preset:");
+            for err in errors {
+                eprintln!("  - {err}");
+            }
+            glib::ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_preset_remove_local(name: &str) -> glib::ExitCode {
+    match preset::remove_preset(name) {
+        Ok(was_active) => {
+            println!("ashell: preset '{name}' dihapus");
+            if was_active {
+                println!(
+                    "ashell: preset aktif dikembalikan ke '{}'",
+                    preset::BUILTIN_PRESET_NAME
+                );
+            }
+            glib::ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("ashell: {err}");
+            glib::ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_preset_trust(name: &str) -> glib::ExitCode {
+    let loaded = match preset::load_preset_with_options(name, false) {
+        Ok(l) => l,
+        Err(errors) => {
+            eprintln!("ashell: gagal memuat preset '{name}':");
+            for err in errors {
+                eprintln!("  - {err}");
+            }
+            return glib::ExitCode::FAILURE;
+        }
+    };
+    let audit = preset::trust::audit_preset_commands(&loaded.bundle);
+    if !audit.is_empty() {
+        print_audit_entries(&loaded.manifest.name, &audit);
+    }
+    let hash = preset::trust::compute_preset_hash(loaded.root_dir.as_deref(), &loaded.bundle);
+    match preset::trust::trust_preset_hash(&loaded.manifest.name, &hash) {
+        Ok(()) => {
+            println!(
+                "ashell: preset '{}' ditandai trusted (hash: {hash})",
+                loaded.manifest.name
+            );
             glib::ExitCode::SUCCESS
         }
         Err(err) => {
@@ -263,14 +456,18 @@ fn handle_cli(args: &[String], state_cell: &Rc<RefCell<Option<AppState>>>) -> gl
                 .as_ref()
                 .map_or(0, |b| b.widget().height());
             let overlays = state.overlays.clone();
+            let ensure = Rc::clone(&state.ensure_service);
             drop(guard);
+            wake_services_for_overlay(&ensure, overlay_id);
             overlays.toggle(overlay_id, bar_height);
             glib::ExitCode::SUCCESS
         }
         ("audio", Some(action)) => {
-            let step = state.config.borrow().osd.volume_step;
+            let step = state.config.borrow().panels.control_center.audio_step_percent;
             let audio_tx = state.audio_tx.clone();
+            let ensure = Rc::clone(&state.ensure_service);
             drop(guard);
+            ensure(ServiceKind::Audio);
             let msg = match action {
                 "up" => Some(AudioCommand::StepVolume {
                     delta: step,
@@ -293,10 +490,12 @@ fn handle_cli(args: &[String], state_cell: &Rc<RefCell<Option<AppState>>>) -> gl
             }
         }
         ("brightness", Some(action)) => {
-            let step = state.config.borrow().osd.brightness_step;
+            let step = state.config.borrow().panels.control_center.brightness_step_percent;
             let brightness = state.brightness.clone();
             let osd = state.osd.clone();
+            let ensure = Rc::clone(&state.ensure_service);
             drop(guard);
+            ensure(ServiceKind::Brightness);
             let delta = match action {
                 "up" => Some(step),
                 "down" => Some(-step),
@@ -314,7 +513,9 @@ fn handle_cli(args: &[String], state_cell: &Rc<RefCell<Option<AppState>>>) -> gl
         }
         ("media", Some(action)) => {
             let media = state.media.clone();
+            let ensure = Rc::clone(&state.ensure_service);
             drop(guard);
+            ensure(ServiceKind::Media);
             let act = match action {
                 "toggle" => Some(MediaAction::PlayPause),
                 "next" => Some(MediaAction::Next),
@@ -330,7 +531,7 @@ fn handle_cli(args: &[String], state_cell: &Rc<RefCell<Option<AppState>>>) -> gl
             }
         }
         ("session", Some("lock")) => {
-            let lock_cmd = state.config.borrow().session.lock_command.clone();
+            let lock_cmd = state.config.borrow().panels.session.lock_command.clone();
             drop(guard);
             ui::session_panel::run_lock_command(&lock_cmd);
             glib::ExitCode::SUCCESS
@@ -346,6 +547,32 @@ fn handle_cli(args: &[String], state_cell: &Rc<RefCell<Option<AppState>>>) -> gl
                 Ok(()) => glib::ExitCode::SUCCESS,
                 Err(_) => glib::ExitCode::FAILURE,
             }
+        }
+        ("preset", Some("remove")) => {
+            let Some(name) = args.get(2).map(String::as_str) else {
+                eprintln!("ashell: pemakaian: ashell preset remove <nama>");
+                return glib::ExitCode::FAILURE;
+            };
+            let apply_preset = Rc::clone(&state.apply_preset);
+            drop(guard);
+            match preset::remove_preset(name) {
+                Ok(was_active) => {
+                    if was_active {
+                        let _ = apply_preset(preset::BUILTIN_PRESET_NAME, true);
+                    }
+                    glib::ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("ashell: {err}");
+                    glib::ExitCode::FAILURE
+                }
+            }
+        }
+        ("preset", Some("trust")) => {
+            let reload_all = Rc::clone(&state.reload_all);
+            drop(guard);
+            reload_all();
+            glib::ExitCode::SUCCESS
         }
         ("reload", _) => {
             let reload_all = Rc::clone(&state.reload_all);
@@ -386,7 +613,7 @@ fn handle_cli(args: &[String], state_cell: &Rc<RefCell<Option<AppState>>>) -> gl
         }
         _ => {
             eprintln!(
-                "ashell: argumen tidak dikenal: {args:?}\nPemakaian:\n  ashell\n  ashell toggle <wallpaper|wifi|clipboard|screenshot|control-center|bluetooth|session|launcher|notifications|bar>\n  ashell audio <up|down|mute|mic-mute>\n  ashell brightness <up|down>\n  ashell media <toggle|next|prev>\n  ashell session lock\n  ashell preset <list|use <nama>|init <nama>>\n  ashell validate [path]\n  ashell inspect [--watch]\n  ashell reload\n  ashell eval <expr>\n  ashell dispatch <action-expr>"
+                "ashell: argumen tidak dikenal: {args:?}\nPemakaian:\n  ashell\n  ashell toggle <wallpaper|wifi|clipboard|screenshot|control-center|bluetooth|session|launcher|notifications|bar>\n  ashell audio <up|down|mute|mic-mute>\n  ashell brightness <up|down>\n  ashell media <toggle|next|prev>\n  ashell session lock\n  ashell config dump\n  ashell preset <list|use <nama>|init <nama>|install <git-url> [nama] [--trust]|remove <nama>|trust <nama>>\n  ashell validate [path]\n  ashell inspect [--watch]\n  ashell reload\n  ashell eval <expr>\n  ashell dispatch <action-expr>"
             );
             glib::ExitCode::FAILURE
         }
@@ -404,10 +631,17 @@ fn apply_bar_window_config(window: &gtk4::ApplicationWindow, bar: &config::BarCo
             window.set_anchor(Edge::Bottom, true);
         }
     }
-    window.set_margin(Edge::Top, bar.margin_top);
-    window.set_margin(Edge::Bottom, bar.margin_bottom);
-    window.set_margin(Edge::Left, bar.margin_left);
-    window.set_margin(Edge::Right, bar.margin_right);
+    let (mt, mb, ml, mr) = bar.effective_margins();
+    window.set_margin(Edge::Top, mt);
+    window.set_margin(Edge::Bottom, mb);
+    window.set_margin(Edge::Left, ml);
+    window.set_margin(Edge::Right, mr);
+    if bar.exclusive_zone {
+        window.auto_exclusive_zone_enable();
+    } else {
+        window.set_exclusive_zone(0);
+    }
+    window.set_visible(bar.enabled);
 }
 
 fn build_ui(app: &gtk4::Application) -> AppState {
@@ -418,30 +652,45 @@ fn build_ui(app: &gtk4::Application) -> AppState {
     let preset_css = ui::css::PresetCss::new();
     let theme_css = ui::css::ThemeCss::new(&initial_cfg);
 
-    let (wp_worker, wp_rx) = wallpaper::spawn_worker(initial_cfg.wallpaper.clone());
+    let (wp_worker, wp_lazy, wp_rx) =
+        wallpaper::create_worker_lazy(initial_cfg.panels.wallpaper.clone());
     let wp_cmd_tx = wp_worker.cmd_tx.clone();
+    let wp_lazy_cell = Rc::new(RefCell::new(Some(wp_lazy)));
     let wp_state = wallpaper::WallpaperState::load();
+    let wp_restore_path = initial_cfg
+        .panels
+        .wallpaper
+        .restore_on_startup
+        .then(|| wp_state.current_wallpaper.clone())
+        .flatten()
+        .filter(|p| p.is_file());
 
-    let (wifi_handle, wifi_rx) = wifi::spawn_wifi();
+    let (wifi_handle, wifi_rx) = wifi::create_wifi_lazy();
     let wifi_handle = Rc::new(wifi_handle);
 
     let (clipboard_handle, clipboard_rx) =
-        clipboard::spawn_clipboard(initial_cfg.clipboard.max_entries);
+        clipboard::create_clipboard_lazy(initial_cfg.panels.clipboard.max_entries);
     let clipboard_handle = Rc::new(clipboard_handle);
 
-    let (audio_handle, audio_rx) = audio::spawn_audio();
+    let (audio_handle, audio_rx) = audio::create_audio_lazy();
     let audio_handle = Rc::new(audio_handle);
     let audio_tx = audio_handle.cmd_tx.clone();
 
     let bar_cell: Rc<RefCell<Option<ui::StatusBar>>> = Rc::new(RefCell::new(None));
     let decl_cell: Rc<RefCell<Option<engine::DeclarativeHost>>> = Rc::new(RefCell::new(None));
     let inspect_cell: Rc<RefCell<Option<engine::InspectServer>>> = Rc::new(RefCell::new(None));
+    let replaced_ref: Rc<RefCell<preset::ReplacedComponents>> =
+        Rc::new(RefCell::new(preset::ReplacedComponents::default()));
 
-    // Ensure all background monitor subprocesses and sockets are cleaned up cleanly on exit.
+    // Late-bound UI handles for D-Bus controllers so they update panels/bar seamlessly.
+    let tray_host_cell: Rc<RefCell<Option<tray::TrayHost>>> = Rc::new(RefCell::new(None));
+
+    // Ensure all background monitor subprocesses, sockets, and temp tray PNGs are cleaned up.
     {
         let wifi_sd = Rc::clone(&wifi_handle);
         let clip_sd = Rc::clone(&clipboard_handle);
         let audio_sd = Rc::clone(&audio_handle);
+        let tray_sd = Rc::clone(&tray_host_cell);
         let bar_sd = Rc::clone(&bar_cell);
         let decl_sd = Rc::clone(&decl_cell);
         let inspect_sd = Rc::clone(&inspect_cell);
@@ -449,6 +698,9 @@ fn build_ui(app: &gtk4::Application) -> AppState {
             wifi_sd.shutdown();
             clip_sd.shutdown();
             audio_sd.shutdown();
+            if let Some(tray) = tray_sd.borrow().as_ref() {
+                tray.shutdown();
+            }
             if let Some(bar) = bar_sd.borrow_mut().as_mut() {
                 bar.shutdown_custom_modules();
             }
@@ -461,18 +713,9 @@ fn build_ui(app: &gtk4::Application) -> AppState {
         });
     }
 
-    // Restore the last selected wallpaper in the background without blocking startup.
-    if initial_cfg.wallpaper.restore_on_startup
-        && let Some(path) = wp_state.current_wallpaper.clone().filter(|p| p.is_file())
-    {
-        let _ = wp_cmd_tx.send_blocking(wallpaper::PickerCommand::ApplyWallpaper {
-            path,
-            report_error: false,
-        });
-    }
-
     let bus = engine::StateBus::new();
     engine::bridge::publish_defaults(&bus);
+    engine::bridge::publish_config(&bus, &initial_cfg);
 
     let overlays = OverlayCoordinator::new();
     {
@@ -494,19 +737,17 @@ fn build_ui(app: &gtk4::Application) -> AppState {
         Rc::new(RefCell::new(None));
     let toast_host_cell: Rc<RefCell<Option<ui::notification_toast::NotificationToastHost>>> =
         Rc::new(RefCell::new(None));
-    let tray_host_cell: Rc<RefCell<Option<tray::TrayHost>>> = Rc::new(RefCell::new(None));
 
     let brightness = {
         let cc_ref = Rc::clone(&cc_cell);
         let bus_br = bus.clone();
-        BrightnessController::new(move |state| {
+        BrightnessController::new_lazy(move |state| {
             engine::bridge::publish_brightness(&bus_br, state);
             if let Some(cc) = cc_ref.borrow().as_ref() {
                 cc.update_brightness(state);
             }
         })
     };
-    engine::bridge::publish_brightness(&bus, &brightness.state());
 
     let power = {
         let bar_ref = Rc::clone(&bar_cell);
@@ -514,7 +755,7 @@ fn build_ui(app: &gtk4::Application) -> AppState {
         let cc_prof = Rc::clone(&cc_cell);
         let bus_bat = bus.clone();
         let bus_prof = bus.clone();
-        power::PowerController::new(
+        power::PowerController::new_lazy(
             move |bat| {
                 engine::bridge::publish_battery(&bus_bat, bat);
                 if let Some(bar) = bar_ref.borrow_mut().as_mut() {
@@ -536,12 +777,14 @@ fn build_ui(app: &gtk4::Application) -> AppState {
     let media = {
         let cc_ref = Rc::clone(&cc_cell);
         let bus_med = bus.clone();
-        MediaController::new(move |state| {
+        let ctrl = MediaController::new_lazy(move |state| {
             engine::bridge::publish_media(&bus_med, state);
             if let Some(cc) = cc_ref.borrow().as_ref() {
                 cc.update_media(state);
             }
-        })
+        });
+        ctrl.set_fetch_remote_art(initial_cfg.panels.control_center.fetch_remote_album_art);
+        ctrl
     };
 
     let bluetooth = {
@@ -549,7 +792,7 @@ fn build_ui(app: &gtk4::Application) -> AppState {
         let bt_ref = Rc::clone(&bt_panel_cell);
         let bt_err = Rc::clone(&bt_panel_cell);
         let bus_bt = bus.clone();
-        bluetooth::BluetoothController::new(
+        bluetooth::BluetoothController::new_lazy(
             move |state| {
                 engine::bridge::publish_bluetooth(&bus_bt, state);
                 if let Some(cc) = cc_ref.borrow().as_ref() {
@@ -575,7 +818,7 @@ fn build_ui(app: &gtk4::Application) -> AppState {
         let toast_ref = Rc::clone(&toast_host_cell);
         let daemon_ref = Rc::clone(&notif_daemon_cell);
         let bus_notif = bus.clone();
-        notifications::NotificationDaemon::new(initial_cfg.notifications.enabled, move |ev| {
+        notifications::NotificationDaemon::new(false, move |ev| {
             let (dnd, history) = daemon_ref
                 .borrow()
                 .as_ref()
@@ -587,7 +830,7 @@ fn build_ui(app: &gtk4::Application) -> AppState {
                     unread,
                 } => {
                     engine::bridge::publish_notifications(&bus_notif, unread, dnd, &history);
-                    if let Some(bar) = bar_ref.borrow().as_ref() {
+                    if let Some(bar) = bar_ref.borrow_mut().as_mut() {
                         bar.update_notifications_unread(unread, dnd);
                     }
                     if show_toast
@@ -601,7 +844,7 @@ fn build_ui(app: &gtk4::Application) -> AppState {
                 }
                 NotifEvent::Closed { id, unread } => {
                     engine::bridge::publish_notifications(&bus_notif, unread, dnd, &history);
-                    if let Some(bar) = bar_ref.borrow().as_ref() {
+                    if let Some(bar) = bar_ref.borrow_mut().as_mut() {
                         bar.update_notifications_unread(unread, dnd);
                     }
                     if let Some(toast) = toast_ref.borrow().as_ref() {
@@ -613,7 +856,7 @@ fn build_ui(app: &gtk4::Application) -> AppState {
                 }
                 NotifEvent::HistoryChanged { unread } => {
                     engine::bridge::publish_notifications(&bus_notif, unread, dnd, &history);
-                    if let Some(bar) = bar_ref.borrow().as_ref() {
+                    if let Some(bar) = bar_ref.borrow_mut().as_mut() {
                         bar.update_notifications_unread(unread, dnd);
                     }
                     if let Some(panel) = panel_ref.borrow().as_ref() {
@@ -624,7 +867,7 @@ fn build_ui(app: &gtk4::Application) -> AppState {
         })
     };
     *notif_daemon_cell.borrow_mut() = Some(notif_daemon.clone());
-    if initial_cfg.notifications.dnd_on_startup {
+    if initial_cfg.panels.notifications.dnd_on_startup {
         notif_daemon.set_dnd(true);
     }
 
@@ -632,7 +875,7 @@ fn build_ui(app: &gtk4::Application) -> AppState {
         let bar_ref = Rc::clone(&bar_cell);
         let host_ref = Rc::clone(&tray_host_cell);
         let bus_tray = bus.clone();
-        tray::TrayHost::new(initial_cfg.tray.enabled, move |items| {
+        tray::TrayHost::new(false, move |items| {
             engine::bridge::publish_tray(&bus_tray, items);
             let Some(host) = host_ref.borrow().clone() else {
                 return;
@@ -809,12 +1052,80 @@ fn build_ui(app: &gtk4::Application) -> AppState {
     register_panel(&overlays, OverlayId::Launcher, &launcher_panel, |p, h| p.open(h), |p| p.close());
     register_panel(&overlays, OverlayId::Notifications, &notif_panel, |p, h| p.open(h), |p| p.close());
 
+    // Wire true lazy activation for all 10 optional backends via `ServiceManager`.
+    let service_mgr: Rc<RefCell<ServiceManager>> = Rc::new(RefCell::new(ServiceManager::new()));
+    {
+        let mut sm = service_mgr.borrow_mut();
+        let wifi_s = Rc::clone(&wifi_handle);
+        sm.register(ServiceKind::Wifi, move || wifi_s.start());
+        let bt_s = bluetooth.clone();
+        sm.register(ServiceKind::Bluetooth, move || bt_s.start());
+        let audio_s = Rc::clone(&audio_handle);
+        sm.register(ServiceKind::Audio, move || audio_s.start());
+        let br_s = brightness.clone();
+        sm.register(ServiceKind::Brightness, move || br_s.start());
+        let pwr_s = power.clone();
+        sm.register(ServiceKind::Power, move || pwr_s.start());
+        let med_s = media.clone();
+        sm.register(ServiceKind::Media, move || med_s.start());
+        let clip_s = Rc::clone(&clipboard_handle);
+        sm.register(ServiceKind::Clipboard, move || clip_s.start());
+        let notif_s = notif_daemon.clone();
+        sm.register(ServiceKind::Notifications, move || notif_s.start());
+        let tray_s = tray_host.clone();
+        sm.register(ServiceKind::Tray, move || tray_s.start());
+        let wp_lazy_s = Rc::clone(&wp_lazy_cell);
+        let wp_tx_s = wp_cmd_tx.clone();
+        let wp_restore_s = wp_restore_path.clone();
+        sm.register(ServiceKind::Wallpaper, move || {
+            if let Some(lazy) = wp_lazy_s.borrow_mut().take() {
+                lazy.start();
+                if let Some(ref path) = wp_restore_s {
+                    let _ = wp_tx_s.send_blocking(wallpaper::PickerCommand::ApplyWallpaper {
+                        path: path.clone(),
+                        report_error: false,
+                    });
+                }
+            }
+        });
+    }
+    let ensure_service: Rc<dyn Fn(ServiceKind)> = {
+        let sm = Rc::clone(&service_mgr);
+        Rc::new(move |kind| {
+            sm.borrow_mut().ensure_active(kind);
+        })
+    };
+
     let make_toggle = |id: OverlayId| -> Box<dyn Fn()> {
         let ov = overlays.clone();
         let bc = Rc::clone(&bar_cell);
+        let ens = Rc::clone(&ensure_service);
         Box::new(move || {
+            wake_services_for_overlay(&ens, id);
             let h = bc.borrow().as_ref().map_or(0, |b| b.widget().height());
             ov.toggle(id, h);
+        })
+    };
+
+    let on_toggle_overlay: Rc<dyn Fn(OverlayId)> = {
+        let ov = overlays.clone();
+        let bc = Rc::clone(&bar_cell);
+        let ens = Rc::clone(&ensure_service);
+        Rc::new(move |id| {
+            wake_services_for_overlay(&ens, id);
+            let h = bc.borrow().as_ref().map_or(0, |b| b.widget().height());
+            ov.toggle(id, h);
+        })
+    };
+    let on_scroll_audio: Rc<dyn Fn(i8)> = {
+        let tx = audio_tx.clone();
+        let ens = Rc::clone(&ensure_service);
+        Rc::new(move |delta| {
+            ens(ServiceKind::Audio);
+            let _ = tx.send_blocking(AudioCommand::StepVolume {
+                delta,
+                show_osd: true,
+            });
         })
     };
 
@@ -829,6 +1140,8 @@ fn build_ui(app: &gtk4::Application) -> AppState {
             on_toggle_wifi: make_toggle(OverlayId::Wifi),
             on_toggle_bluetooth: make_toggle(OverlayId::Bluetooth),
             on_toggle_session: make_toggle(OverlayId::Session),
+            on_toggle_overlay,
+            on_scroll_audio,
         },
     );
     {
@@ -877,6 +1190,8 @@ fn build_ui(app: &gtk4::Application) -> AppState {
                 power: power.clone(),
                 media: media.clone(),
                 notifications: notif_daemon.clone(),
+                tray: tray_host.clone(),
+                ensure_service: Rc::clone(&ensure_service),
                 osd: osd.clone(),
                 config: Rc::clone(&live_cfg),
             },
@@ -887,6 +1202,7 @@ fn build_ui(app: &gtk4::Application) -> AppState {
         let win_cfg = window.clone();
         let bar_cfg = Rc::clone(&bar_cell);
         let live_cfg_ref = Rc::clone(&live_cfg);
+        let replaced_cfg = Rc::clone(&replaced_ref);
         let theme_cfg = theme_css.clone();
         let picker_cfg = picker.clone();
         let wifi_cfg = wifi_panel.clone();
@@ -901,15 +1217,23 @@ fn build_ui(app: &gtk4::Application) -> AppState {
         let osd_cfg = osd.clone();
         let wp_tx_cfg = wp_cmd_tx.clone();
         let clip_tx_cfg = clipboard_handle.cmd_tx.clone();
-        let notif_d_cfg = notif_daemon.clone();
-        let tray_h_cfg = tray_host.clone();
+        let media_cfg = media.clone();
+        let bus_cfg = bus.clone();
 
         Rc::new(move |cfg: &Config| {
             *live_cfg_ref.borrow_mut() = cfg.clone();
+            engine::bridge::publish_config(&bus_cfg, cfg);
+            media_cfg.set_fetch_remote_art(cfg.panels.control_center.fetch_remote_album_art);
             theme_cfg.apply(cfg);
-            apply_bar_window_config(&win_cfg, &cfg.bar);
-            if let Some(bar) = bar_cfg.borrow_mut().as_mut() {
-                bar.apply_config(cfg);
+            let replaced = replaced_cfg.borrow().clone();
+            if replaced.bar {
+                win_cfg.set_exclusive_zone(0);
+                win_cfg.set_visible(false);
+            } else {
+                apply_bar_window_config(&win_cfg, &cfg.bar);
+                if let Some(bar) = bar_cfg.borrow_mut().as_mut() {
+                    bar.apply_config(cfg);
+                }
             }
             picker_cfg.apply_config(cfg);
             wifi_cfg.apply_config(cfg);
@@ -921,18 +1245,14 @@ fn build_ui(app: &gtk4::Application) -> AppState {
             launch_cfg.apply_config(cfg);
             notif_cfg.apply_config(cfg);
             toast_cfg.apply_config(cfg);
+            toast_cfg.set_suppressed(replaced.toasts);
             osd_cfg.apply_config(cfg);
-            if cfg.notifications.enabled {
-                notif_d_cfg.start();
-            }
-            if cfg.tray.enabled {
-                tray_h_cfg.start();
-            }
+            osd_cfg.set_suppressed(replaced.osd);
             let _ = wp_tx_cfg.send_blocking(wallpaper::PickerCommand::UpdateConfig(
-                cfg.wallpaper.clone(),
+                cfg.panels.wallpaper.clone(),
             ));
             let _ = clip_tx_cfg.send_blocking(clipboard::ClipboardCommand::UpdateMaxEntries(
-                cfg.clipboard.max_entries,
+                cfg.panels.clipboard.max_entries,
             ));
         })
     };
@@ -950,26 +1270,99 @@ fn build_ui(app: &gtk4::Application) -> AppState {
         let decl = declarative.clone();
         let bus_p = bus.clone();
         let toast_err = toast_host.clone();
+        let replaced_p = Rc::clone(&replaced_ref);
+        let sm_p = Rc::clone(&service_mgr);
+        let ov_p = overlays.clone();
+        let bar_win_p = window.clone();
 
         Rc::new(move |name: &str, persist: bool| -> Result<(), String> {
-            match preset::load_preset(name) {
+            let load_user_widgets = Config::load().preset.load_user_widgets;
+            match preset::load_preset_with_options(name, load_user_widgets) {
                 Ok(loaded) => {
                     let mut effective_cfg = Config::load();
                     if let Some(preset_anim) = loaded.animations.clone() {
                         effective_cfg.animations = preset_anim;
                     }
+                    let effective_mode = effective_cfg.preset.effective_mode(loaded.manifest.mode);
+                    let replaced = preset::resolve_replaced_components(
+                        &loaded.manifest,
+                        &loaded.bundle,
+                        effective_mode,
+                    );
+                    *replaced_p.borrow_mut() = replaced.clone();
+
+                    for ov_id in [
+                        OverlayId::Wallpaper,
+                        OverlayId::Wifi,
+                        OverlayId::Clipboard,
+                        OverlayId::Screenshot,
+                        OverlayId::ControlCenter,
+                        OverlayId::Bluetooth,
+                        OverlayId::Session,
+                        OverlayId::Launcher,
+                        OverlayId::Notifications,
+                    ] {
+                        ov_p.set_disabled(ov_id, replaced.is_overlay_replaced(ov_id));
+                    }
+
+                    let service_mask = services::resolve_service_mask(
+                        effective_mode,
+                        &replaced,
+                        &loaded.bundle.service_plan,
+                        &effective_cfg,
+                    );
+                    let started = sm_p.borrow_mut().ensure_mask(&service_mask);
+                    if !started.is_empty() {
+                        let names: Vec<&str> = started.iter().map(|k| k.as_str()).collect();
+                        eprintln!("ashell: lazy services aktif -> [{}]", names.join(", "));
+                    }
+
+                    let audit = preset::trust::audit_preset_commands(&loaded.bundle);
+                    let hash = preset::trust::compute_preset_hash(
+                        loaded.root_dir.as_deref(),
+                        &loaded.bundle,
+                    );
+                    let commands_allowed = preset::trust::commands_allowed_for_preset(
+                        &loaded.manifest.name,
+                        loaded.root_dir.as_deref(),
+                        &hash,
+                        &audit,
+                        effective_cfg.preset.allow_untrusted_sources,
+                    );
+                    bus_p.set("shell.preset_trusted", commands_allowed);
+                    if !commands_allowed {
+                        print_audit_entries(&loaded.manifest.name, &audit);
+                        eprintln!(
+                            "ashell: preset '{}' dimuat secara visual, namun eksekusi perintah diblokir (jalankan `ashell preset trust {}`)",
+                            loaded.manifest.name, loaded.manifest.name
+                        );
+                    }
+
                     anim::shader::builtins::set_preset_shader_dir(loaded.shader_dir.clone());
                     p_css.apply(loaded.style_css.as_deref());
                     apply_cfg(&effective_cfg);
-                    decl.apply_bundle(loaded.bundle, loaded.watch_dirs);
+                    if !replaced.bar && effective_cfg.bar.enabled && !bar_win_p.is_mapped() {
+                        bar_win_p.present();
+                    }
+                    decl.apply_bundle_with_trust(loaded.bundle, loaded.watch_dirs, commands_allowed);
                     *active_name_ref.borrow_mut() = loaded.manifest.name.clone();
                     bus_p.set("shell.preset", loaded.manifest.name.as_str());
+                    bus_p.set(
+                        "shell.preset_mode",
+                        match effective_mode {
+                            config::PresetMode::Extend => "extend",
+                            config::PresetMode::Override => "override",
+                        },
+                    );
                     if persist
                         && let Err(err) = preset::save_preset_name(&loaded.manifest.name)
                     {
                         eprintln!("ashell: {err}");
                     }
-                    eprintln!("ashell: preset aktif -> {}", loaded.manifest.name);
+                    eprintln!(
+                        "ashell: preset aktif -> {} (mode: {:?}, bar_replaced: {})",
+                        loaded.manifest.name, effective_mode, replaced.bar
+                    );
                     Ok(())
                 }
                 Err(errors) => {
@@ -1030,7 +1423,7 @@ fn build_ui(app: &gtk4::Application) -> AppState {
         let active_ref = Rc::clone(&active_preset_name);
         config::load_and_watch(move |cfg| {
             apply_cfg(&cfg);
-            if let Some(ref target_preset) = cfg.preset
+            if let Some(ref target_preset) = cfg.preset.name
                 && target_preset != &*active_ref.borrow()
             {
                 let _ = apply_p(target_preset, false);
@@ -1138,7 +1531,9 @@ fn build_ui(app: &gtk4::Application) -> AppState {
 
     *inspect_cell.borrow_mut() = engine::InspectServer::start(bus.clone());
 
-    window.present();
+    if !replaced_ref.borrow().bar && initial_cfg.bar.enabled {
+        window.present();
+    }
 
     AppState {
         window,
@@ -1148,11 +1543,31 @@ fn build_ui(app: &gtk4::Application) -> AppState {
         declarative,
         apply_preset,
         reload_all,
+        ensure_service,
         audio_tx,
         brightness,
         media,
         osd,
         config: live_cfg,
+    }
+}
+
+fn wake_services_for_overlay(ensure: &Rc<dyn Fn(ServiceKind)>, id: OverlayId) {
+    match id {
+        OverlayId::Wallpaper => ensure(ServiceKind::Wallpaper),
+        OverlayId::Wifi => ensure(ServiceKind::Wifi),
+        OverlayId::Bluetooth => ensure(ServiceKind::Bluetooth),
+        OverlayId::Clipboard => ensure(ServiceKind::Clipboard),
+        OverlayId::Notifications => ensure(ServiceKind::Notifications),
+        OverlayId::ControlCenter => {
+            ensure(ServiceKind::Wifi);
+            ensure(ServiceKind::Bluetooth);
+            ensure(ServiceKind::Audio);
+            ensure(ServiceKind::Brightness);
+            ensure(ServiceKind::Power);
+            ensure(ServiceKind::Media);
+        }
+        OverlayId::Screenshot | OverlayId::Session | OverlayId::Launcher => {}
     }
 }
 

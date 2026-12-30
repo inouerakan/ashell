@@ -29,7 +29,7 @@ pub struct BluetoothController {
 }
 
 impl BluetoothController {
-    pub fn new(
+    pub fn new_lazy(
         on_change: impl Fn(&BluetoothState) + 'static,
         on_error: impl Fn(String) + 'static,
     ) -> Self {
@@ -40,9 +40,14 @@ impl BluetoothController {
             on_change: Rc::new(on_change),
             on_error: Rc::new(on_error),
         }));
+        Self { inner }
+    }
 
-        let ctrl = Self { inner };
-        let ctrl_init = ctrl.clone();
+    pub fn start(&self) {
+        if self.inner.borrow().conn.is_some() || !self.inner.borrow()._subs.is_empty() {
+            return;
+        }
+        let ctrl_init = self.clone();
         glib::spawn_future_local(async move {
             let Ok(conn) = gio::bus_get_future(gio::BusType::System).await else {
                 return;
@@ -95,8 +100,6 @@ impl BluetoothController {
 
             ctrl_init.refresh();
         });
-
-        ctrl
     }
 
     pub fn state(&self) -> BluetoothState {

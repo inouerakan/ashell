@@ -39,6 +39,9 @@ struct ClipboardPanelInner {
     suppress_search: bool,
     cleanup_source: Option<glib::SourceId>,
     close_on_select: bool,
+    preview_max_lines: i32,
+    close_on_backdrop_click: bool,
+    close_on_escape: bool,
     is_open: bool,
     on_open_changed: Rc<dyn Fn(bool)>,
 }
@@ -201,6 +204,9 @@ impl ClipboardPanel {
             suppress_search: false,
             cleanup_source: None,
             close_on_select: true,
+            preview_max_lines: 2,
+            close_on_backdrop_click: true,
+            close_on_escape: true,
             is_open: false,
             on_open_changed: Rc::new(on_open_changed),
         }));
@@ -286,6 +292,9 @@ impl ClipboardPanel {
         let card_ref = card.clone();
         let backdrop_ref = backdrop.clone();
         click_outside.connect_pressed(move |_, _, x, y| {
+            if !panel_for_backdrop.inner.borrow().close_on_backdrop_click {
+                return;
+            }
             let inside_card = card_ref
                 .compute_bounds(&backdrop_ref)
                 .is_some_and(|bounds| bounds.contains_point(&graphene::Point::new(x as f32, y as f32)));
@@ -298,7 +307,7 @@ impl ClipboardPanel {
         let key_ctrl = gtk4::EventControllerKey::new();
         let panel_for_key = panel.clone();
         key_ctrl.connect_key_pressed(move |_, key, _, _| {
-            if key == gdk::Key::Escape {
+            if key == gdk::Key::Escape && panel_for_key.inner.borrow().close_on_escape {
                 panel_for_key.close();
                 glib::Propagation::Stop
             } else {
@@ -311,28 +320,39 @@ impl ClipboardPanel {
     }
 
     pub fn apply_config(&self, config: &crate::config::Config) {
-        let (anim_box, card, list_scroll) = {
+        let clip = &config.panels.clipboard;
+        let common = &config.panels.common;
+        let (anim_box, card, list_scroll, search_entry) = {
             let mut guard = self.inner.borrow_mut();
-            guard.close_on_select = config.clipboard.close_on_select;
+            guard.close_on_select = clip.close_after_copy;
+            guard.preview_max_lines = clip.preview_max_lines;
+            guard.close_on_backdrop_click = common.close_on_backdrop_click;
+            guard.close_on_escape = common.close_on_escape;
+            guard.list_dirty = true;
             (
                 guard.anim_box.clone(),
                 guard.card.clone(),
                 guard.list_scroll.clone(),
+                guard.search_entry.clone(),
             )
         };
+        search_entry.set_visible(clip.show_search_bar);
         let panel_anim = config.animations.resolve_panel(
             "clipboard",
-            config.bar.position == BarPosition::Bottom,
-            0.8,
+            config.bar.position == BarPosition::Bottom || clip.anchor.is_bottom(),
+            clip.anchor.origin_x(),
         );
         crate::ui::apply_anim_overlay_layout(
             &anim_box,
             &card,
             config.bar.position,
-            config.clipboard.panel_width,
+            clip.anchor,
+            clip.width_px,
+            common.edge_margin_px,
+            common.gap_from_bar_px,
             panel_anim,
         );
-        list_scroll.set_max_content_height(config.clipboard.list_height);
+        list_scroll.set_max_content_height(clip.max_list_height_px);
     }
 
     pub fn open(&self, _bar_height: i32) {
@@ -361,8 +381,6 @@ impl ClipboardPanel {
             )
         };
 
-        // Exclusive zone = 0 already positions this overlay flush beneath the top bar.
-        anim_box.set_margin_top(0);
         window.set_keyboard_mode(KeyboardMode::OnDemand);
         window.set_visible(true);
         on_open_changed(true);
@@ -485,6 +503,7 @@ impl ClipboardPanel {
         inner.list_scroll.set_visible(true);
 
         let cmd_tx = inner.cmd_tx.clone();
+        let max_lines = inner.preview_max_lines;
         for entry in &filtered {
             let texture = if let ClipboardContent::Image { path, .. } = &entry.content {
                 if let Some(cached) = inner.thumb_cache.get(&entry.id) {
@@ -504,7 +523,7 @@ impl ClipboardPanel {
             } else {
                 None
             };
-            let row = build_entry_row(entry, texture, cmd_tx.clone());
+            let row = build_entry_row(entry, texture, max_lines, cmd_tx.clone());
             inner.list_box.append(&row);
         }
     }
@@ -526,6 +545,7 @@ fn entry_matches(entry: &ClipboardEntry, query_lower: &str) -> bool {
 fn build_entry_row(
     entry: &ClipboardEntry,
     texture: Option<gdk::Texture>,
+    preview_max_lines: i32,
     cmd_tx: async_channel::Sender<ClipboardCommand>,
 ) -> gtk4::Box {
     let wrap = gtk4::Box::builder()
@@ -578,7 +598,9 @@ fn build_entry_row(
                 .xalign(0.0)
                 .width_chars(0)
                 .ellipsize(EllipsizeMode::End)
-                .single_line_mode(true)
+                .single_line_mode(preview_max_lines <= 1)
+                .wrap(preview_max_lines > 1)
+                .lines(preview_max_lines.max(1))
                 .css_classes(["clipboard-preview"])
                 .build();
 

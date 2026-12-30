@@ -200,6 +200,47 @@ impl Expr {
             .collect()
     }
 
+    /// Collects the first argument representation of any `Call` matching `target_name`
+    /// (used by the preset security audit gate for `shell.spawn(...)`).
+    pub fn collect_call_args(&self, target_name: &str, out: &mut Vec<String>) {
+        match self {
+            Self::Literal(_) | Self::Path(_) | Self::EventValue(_) => {}
+            Self::Unary { expr, .. } => expr.collect_call_args(target_name, out),
+            Self::Binary { left, right, .. } => {
+                left.collect_call_args(target_name, out);
+                right.collect_call_args(target_name, out);
+            }
+            Self::Ternary {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
+                cond.collect_call_args(target_name, out);
+                then_branch.collect_call_args(target_name, out);
+                else_branch.collect_call_args(target_name, out);
+            }
+            Self::Pipe { input, pipe } => {
+                input.collect_call_args(target_name, out);
+                for arg in &pipe.args {
+                    arg.collect_call_args(target_name, out);
+                }
+            }
+            Self::Call { name, args } => {
+                if name == target_name {
+                    let preview = match args.first() {
+                        Some(Self::Literal(val)) => val.to_display_string(),
+                        Some(other) => format!("{other:?}"),
+                        None => String::new(),
+                    };
+                    out.push(preview);
+                }
+                for arg in args {
+                    arg.collect_call_args(target_name, out);
+                }
+            }
+        }
+    }
+
     /// Collects action namespaces invoked via `namespace.action(...)` inside event handlers.
     pub fn referenced_action_namespaces(&self) -> HashSet<String> {
         let mut out = HashSet::new();

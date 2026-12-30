@@ -69,6 +69,8 @@ pub fn builtin_manifest() -> super::PresetManifest {
         description: "Warm alabaster surfaces, pastel accents, and spring-driven bento cards."
             .to_owned(),
         min_ashell_version: "0.1.0".to_owned(),
+        mode: crate::config::PresetMode::Extend,
+        replaces: Vec::new(),
         entry_widgets: Vec::new(),
         style: "style.css".to_owned(),
         animations: "animations.json".to_owned(),

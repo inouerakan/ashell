@@ -19,6 +19,7 @@ use crate::power::{BatteryState, PowerController, PowerProfileState};
 use crate::wifi::WifiStatus;
 
 const CARD_WIDTH: i32 = 380;
+const MEDIA_ART_SIZE: i32 = 42;
 const SLIDER_THROTTLE_MS: u64 = 45;
 const SLIDER_COOLDOWN_MS: u64 = 400;
 
@@ -170,6 +171,9 @@ struct ControlCenterInner {
     // Media MPRIS
     media_wrap: AnimBox,
     media_available: bool,
+    media_art_wrap: gtk4::Box,
+    media_art: gtk4::Image,
+    last_art_path: String,
     media_player: gtk4::Label,
     media_title: gtk4::Label,
     media_artist: gtk4::Label,
@@ -177,7 +181,10 @@ struct ControlCenterInner {
 
     stagger: StaggerController,
     anim_cfg: AnimationsConfig,
-    cc_cfg: crate::config::ControlCenterConfig,
+    cc_cfg: crate::config::ControlCenterPanelConfig,
+    close_on_backdrop_click: bool,
+    close_on_escape: bool,
+    last_sections_order: Vec<String>,
     audio_tx: Sender<AudioCommand>,
 }
 
@@ -287,6 +294,7 @@ impl ControlCenterPanel {
         let vol_sync = SliderSync::new();
         let (vol_row, vol_mute_btn, vol_scale, vol_pct) =
             build_slider_row("audio-volume-high-symbolic", "Volume Output", 0.0, 100.0);
+        vol_scale.add_css_class("vol");
         vol_sync.attach_drag_guard(&vol_scale);
         {
             let tx = audio_tx.clone();
@@ -306,7 +314,7 @@ impl ControlCenterPanel {
                 if guard_flag.get() {
                     return;
                 }
-                let val = scale.value().round().clamp(0.0, 100.0) as u8;
+                let val = scale.value().round().clamp(0.0, 150.0) as u8;
                 pct_lbl.set_label(&format!("{val}%"));
                 sync.on_user_value(val, Rc::clone(&send_fn));
             });
@@ -324,6 +332,7 @@ impl ControlCenterPanel {
         let mic_sync = SliderSync::new();
         let (mic_row, mic_mute_btn, mic_scale, mic_pct) =
             build_slider_row("audio-input-microphone-symbolic", "Mikrofon", 0.0, 100.0);
+        mic_scale.add_css_class("mic");
         mic_sync.attach_drag_guard(&mic_scale);
         {
             let tx = audio_tx.clone();
@@ -343,7 +352,7 @@ impl ControlCenterPanel {
                 if guard_flag.get() {
                     return;
                 }
-                let val = scale.value().round().clamp(0.0, 100.0) as u8;
+                let val = scale.value().round().clamp(0.0, 150.0) as u8;
                 pct_lbl.set_label(&format!("{val}%"));
                 sync.on_user_value(val, Rc::clone(&send_fn));
             });
@@ -361,6 +370,7 @@ impl ControlCenterPanel {
         let bright_sync = SliderSync::new();
         let (bright_row, _bright_btn, bright_scale, bright_pct) =
             build_slider_row("display-brightness-symbolic", "Kecerahan Layar", 1.0, 100.0);
+        bright_scale.add_css_class("brightness");
         bright_row.set_visible(false);
         bright_sync.attach_drag_guard(&bright_scale);
         {
@@ -479,6 +489,27 @@ impl ControlCenterPanel {
             .spacing(10)
             .css_classes(["cc-media-card"])
             .build();
+
+        let media_art_wrap = gtk4::Box::builder()
+            .overflow(gtk4::Overflow::Hidden)
+            .width_request(MEDIA_ART_SIZE)
+            .height_request(MEDIA_ART_SIZE)
+            .hexpand(false)
+            .vexpand(false)
+            .halign(gtk4::Align::Start)
+            .valign(gtk4::Align::Center)
+            .visible(false)
+            .css_classes(["cc-media-art-wrap"])
+            .build();
+        let media_art = gtk4::Image::builder()
+            .pixel_size(MEDIA_ART_SIZE)
+            .width_request(MEDIA_ART_SIZE)
+            .height_request(MEDIA_ART_SIZE)
+            .halign(gtk4::Align::Center)
+            .valign(gtk4::Align::Center)
+            .build();
+        media_art_wrap.append(&media_art);
+        media_card.append(&media_art_wrap);
 
         let media_text = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
@@ -639,13 +670,19 @@ impl ControlCenterPanel {
             profiles_available: false,
             media_wrap,
             media_available: false,
+            media_art_wrap,
+            media_art,
+            last_art_path: String::new(),
             media_player,
             media_title,
             media_artist,
             media_play_btn,
             stagger: StaggerController::new(),
             anim_cfg: AnimationsConfig::default(),
-            cc_cfg: crate::config::ControlCenterConfig::default(),
+            cc_cfg: crate::config::ControlCenterPanelConfig::default(),
+            close_on_backdrop_click: true,
+            close_on_escape: true,
+            last_sections_order: Vec::new(),
             audio_tx,
         }));
 
@@ -677,6 +714,9 @@ impl ControlCenterPanel {
         let card_ref = card.clone();
         let backdrop_ref = backdrop.clone();
         click_outside.connect_pressed(move |_, _, x, y| {
+            if !panel_bg.inner.borrow().close_on_backdrop_click {
+                return;
+            }
             let inside = card_ref
                 .compute_bounds(&backdrop_ref)
                 .is_some_and(|b| b.contains_point(&graphene::Point::new(x as f32, y as f32)));
@@ -689,7 +729,7 @@ impl ControlCenterPanel {
         let key_ctrl = gtk4::EventControllerKey::new();
         let panel_key = panel.clone();
         key_ctrl.connect_key_pressed(move |_, key, _, _| {
-            if key == gdk::Key::Escape {
+            if key == gdk::Key::Escape && panel_key.inner.borrow().close_on_escape {
                 panel_key.close();
                 glib::Propagation::Stop
             } else {
@@ -702,6 +742,8 @@ impl ControlCenterPanel {
     }
 
     pub fn apply_config(&self, config: &Config) {
+        let cc = &config.panels.control_center;
+        let common = &config.panels.common;
         let (
             anim_box,
             card,
@@ -709,6 +751,7 @@ impl ControlCenterPanel {
             tiles_wrap,
             sliders_wrap,
             vol_row,
+            vol_scale,
             mic_row,
             bright_row,
             sinks_box,
@@ -723,10 +766,17 @@ impl ControlCenterPanel {
             bat_present,
             prof_avail,
             media_avail,
+            reorder_sections,
         ) = {
             let mut guard = self.inner.borrow_mut();
-            guard.cc_cfg = config.control_center.clone();
+            guard.cc_cfg = cc.clone();
             guard.anim_cfg = config.animations.clone();
+            guard.close_on_backdrop_click = common.close_on_backdrop_click;
+            guard.close_on_escape = common.close_on_escape;
+            let reorder = guard.last_sections_order != cc.sections_order;
+            if reorder {
+                guard.last_sections_order = cc.sections_order.clone();
+            }
             (
                 guard.anim_box.clone(),
                 guard.card.clone(),
@@ -734,6 +784,7 @@ impl ControlCenterPanel {
                 guard.tiles_wrap.clone(),
                 guard.sliders_wrap.clone(),
                 guard.vol_row.clone(),
+                guard.vol_scale.clone(),
                 guard.mic_row.clone(),
                 guard.bright_row.clone(),
                 guard.sinks_box.clone(),
@@ -748,14 +799,15 @@ impl ControlCenterPanel {
                 guard.battery_present,
                 guard.profiles_available,
                 guard.media_available,
+                reorder,
             )
         };
-        let cc = &config.control_center;
         let item_anim = config.animations.resolve_stagger_item();
         for w in [&tiles_wrap, &sliders_wrap, &power_wrap, &media_wrap] {
             w.set_panel_anim(item_anim.clone());
         }
 
+        vol_scale.set_range(0.0, f64::from(cc.volume_max_percent));
         power_btn.set_visible(cc.show_session_button);
         tiles_wrap.set_visible(cc.show_quick_tiles);
         vol_row.set_visible(cc.show_volume_slider);
@@ -772,16 +824,46 @@ impl ControlCenterPanel {
         power_wrap.set_visible(show_bat || show_prof);
         media_wrap.set_visible(cc.show_media_card && media_avail);
 
+        if reorder_sections {
+            let order_list = if cc.sections_order.is_empty() {
+                vec![
+                    "quick_tiles".to_owned(),
+                    "sliders".to_owned(),
+                    "power_profiles".to_owned(),
+                    "media".to_owned(),
+                ]
+            } else {
+                cc.sections_order.clone()
+            };
+            let lookup = |name: &str| -> Option<&AnimBox> {
+                match name {
+                    "quick_tiles" => Some(&tiles_wrap),
+                    "sliders" => Some(&sliders_wrap),
+                    "power_profiles" | "battery" => Some(&power_wrap),
+                    "media" => Some(&media_wrap),
+                    _ => None,
+                }
+            };
+            for sec in &order_list {
+                if let Some(w) = lookup(sec) {
+                    card.reorder_child_after(w, card.last_child().as_ref());
+                }
+            }
+        }
+
         let panel_anim = config.animations.resolve_panel(
             "control_center",
-            config.bar.position == BarPosition::Bottom,
-            0.85,
+            config.bar.position == BarPosition::Bottom || cc.anchor.is_bottom(),
+            cc.anchor.origin_x(),
         );
         crate::ui::apply_anim_overlay_layout(
             &anim_box,
             &card,
             config.bar.position,
-            config.control_center.panel_width,
+            cc.anchor,
+            cc.width_px,
+            common.edge_margin_px,
+            common.gap_from_bar_px,
             panel_anim,
         );
     }
@@ -811,7 +893,6 @@ impl ControlCenterPanel {
         };
 
         let _ = audio_tx.send_blocking(AudioCommand::Refresh);
-        anim_box.set_margin_top(0);
         window.set_keyboard_mode(KeyboardMode::OnDemand);
         window.set_visible(true);
         on_open_changed(true);
@@ -1156,17 +1237,28 @@ impl ControlCenterPanel {
     }
 
     pub fn update_media(&self, state: &MediaState) {
-        let (wrap, player, title, artist, play_btn, show_card) = {
+        let (wrap, art_wrap, art_pic, player, title, artist, play_btn, show_card, show_art, art_changed) = {
             let mut guard = self.inner.borrow_mut();
             guard.media_available = state.available;
             let sc = guard.cc_cfg.show_media_card && state.available;
+            let sa = guard.cc_cfg.show_media_album_art
+                && !state.art_url.is_empty()
+                && std::path::Path::new(&state.art_url).is_file();
+            let changed = guard.last_art_path != state.art_url;
+            if changed {
+                guard.last_art_path = state.art_url.clone();
+            }
             (
                 guard.media_wrap.clone(),
+                guard.media_art_wrap.clone(),
+                guard.media_art.clone(),
                 guard.media_player.clone(),
                 guard.media_title.clone(),
                 guard.media_artist.clone(),
                 guard.media_play_btn.clone(),
                 sc,
+                sa,
+                changed,
             )
         };
         let was_visible = wrap.is_visible();
@@ -1176,6 +1268,26 @@ impl ControlCenterPanel {
         }
         if !state.available {
             return;
+        }
+        if show_art {
+            if art_changed || art_pic.paintable().is_none() {
+                if let Some(tex) =
+                    load_square_cover_texture(std::path::Path::new(&state.art_url), MEDIA_ART_SIZE)
+                {
+                    art_pic.set_paintable(Some(&tex));
+                    art_wrap.set_visible(true);
+                } else {
+                    art_pic.set_paintable(None::<&gdk::Paintable>);
+                    art_wrap.set_visible(false);
+                }
+            } else {
+                art_wrap.set_visible(true);
+            }
+        } else {
+            art_wrap.set_visible(false);
+            if art_changed {
+                art_pic.set_paintable(None::<&gdk::Paintable>);
+            }
         }
         player.set_label(&state.player_name);
         let title_text = if state.title.is_empty() {
@@ -1301,4 +1413,30 @@ fn build_slider_row(
     row.append(&pct);
 
     (row, btn, scale, pct)
+}
+
+fn load_square_cover_texture(path: &std::path::Path, size_px: i32) -> Option<gdk::Texture> {
+    let target = (size_px * 2).max(16);
+    let (_, orig_w, orig_h) = gtk4::gdk_pixbuf::Pixbuf::file_info(path)?;
+    if orig_w <= 0 || orig_h <= 0 {
+        return None;
+    }
+    let scale = f64::from(target) / f64::from(orig_w.min(orig_h));
+    let max_dim = f64::from(target * 4);
+    let scaled_w = (f64::from(orig_w) * scale).round().clamp(1.0, max_dim) as i32;
+    let scaled_h = (f64::from(orig_h) * scale).round().clamp(1.0, max_dim) as i32;
+    let pixbuf =
+        gtk4::gdk_pixbuf::Pixbuf::from_file_at_scale(path, scaled_w, scaled_h, true).ok()?;
+    let pw = pixbuf.width();
+    let ph = pixbuf.height();
+    let side = pw.min(ph);
+    if side <= 0 {
+        return None;
+    }
+    let cropped = if pw == ph {
+        pixbuf
+    } else {
+        pixbuf.new_subpixbuf((pw - side) / 2, (ph - side) / 2, side, side)
+    };
+    Some(gdk::Texture::for_pixbuf(&cropped))
 }

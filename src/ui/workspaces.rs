@@ -5,7 +5,7 @@ use gtk4::glib;
 use gtk4::prelude::*;
 
 use crate::anim::{SlidingIndicator, SpringParams};
-use crate::config::{Config, WorkspacesConfig};
+use crate::config::{Config, WorkspaceDisplayMode, WorkspacesModuleConfig};
 use crate::niri::{Workspace, focus_workspace};
 
 struct RenderedButton {
@@ -16,6 +16,7 @@ struct RenderedButton {
 
 struct ScrollState {
     enabled: bool,
+    invert: bool,
     ids: Vec<u64>,
     active_id: Option<u64>,
 }
@@ -25,7 +26,7 @@ pub struct WorkspacesWidget {
     indicator: SlidingIndicator,
     strip: gtk4::Box,
     buttons: Vec<RenderedButton>,
-    config: WorkspacesConfig,
+    config: WorkspacesModuleConfig,
     scroll_state: Rc<RefCell<ScrollState>>,
 }
 
@@ -45,8 +46,10 @@ impl WorkspacesWidget {
             .build();
         outer.append(&indicator);
 
+        let ws_cfg = &config.bar.modules.workspaces;
         let scroll_state = Rc::new(RefCell::new(ScrollState {
-            enabled: config.workspaces.scroll_to_switch,
+            enabled: ws_cfg.scroll_switch,
+            invert: ws_cfg.scroll_invert,
             ids: Vec::new(),
             active_id: None,
         }));
@@ -56,17 +59,18 @@ impl WorkspacesWidget {
         );
         let state_cb = Rc::clone(&scroll_state);
         scroll_ctrl.connect_scroll(move |_, _dx, dy| {
-            let (enabled, ids, active_id) = {
+            let (enabled, invert, ids, active_id) = {
                 let guard = state_cb.borrow();
-                (guard.enabled, guard.ids.clone(), guard.active_id)
+                (guard.enabled, guard.invert, guard.ids.clone(), guard.active_id)
             };
             if !enabled || ids.len() < 2 || dy == 0.0 {
                 return glib::Propagation::Proceed;
             }
+            let dir = if invert { -dy } else { dy };
             let cur_idx = active_id
                 .and_then(|aid| ids.iter().position(|&id| id == aid))
                 .unwrap_or(0);
-            let next_idx = if dy > 0.0 {
+            let next_idx = if dir > 0.0 {
                 (cur_idx + 1).min(ids.len() - 1)
             } else {
                 cur_idx.saturating_sub(1)
@@ -83,7 +87,7 @@ impl WorkspacesWidget {
             indicator,
             strip,
             buttons: Vec::new(),
-            config: config.workspaces.clone(),
+            config: ws_cfg.clone(),
             scroll_state,
         };
         widget.apply_indicator_config(config);
@@ -96,9 +100,14 @@ impl WorkspacesWidget {
 
     pub fn set_config(&mut self, config: &Config, workspaces: &[Workspace]) {
         self.apply_indicator_config(config);
-        let ws_changed = self.config != config.workspaces;
-        self.scroll_state.borrow_mut().enabled = config.workspaces.scroll_to_switch;
-        self.config = config.workspaces.clone();
+        let next_ws = &config.bar.modules.workspaces;
+        let ws_changed = self.config != *next_ws;
+        {
+            let mut s = self.scroll_state.borrow_mut();
+            s.enabled = next_ws.scroll_switch;
+            s.invert = next_ws.scroll_invert;
+        }
+        self.config = next_ws.clone();
         if ws_changed {
             self.buttons.clear();
             while let Some(child) = self.strip.first_child() {
@@ -110,7 +119,9 @@ impl WorkspacesWidget {
     }
 
     fn apply_indicator_config(&mut self, config: &Config) {
-        let ind_enabled = config.animations.enabled
+        let is_dot = config.bar.modules.workspaces.display_mode == WorkspaceDisplayMode::Dot;
+        let ind_enabled = !is_dot
+            && config.animations.enabled
             && !config.animations.reduce_motion
             && config.animations.workspace_indicator.enabled;
         let spring = config.animations.resolve_spring(
@@ -122,16 +133,30 @@ impl WorkspacesWidget {
             spring,
             config.animations.workspace_indicator.stretch,
             config.animations.speed_multiplier,
-            config.theme.pill_radius,
+            config.geometry.radii.pill_px,
         );
         toggle_class(&self.outer, "has-sliding-indicator", ind_enabled);
     }
 
     pub fn update(&mut self, workspaces: &[Workspace]) {
+        let focused_output = if self.config.per_monitor {
+            workspaces
+                .iter()
+                .find(|w| w.is_focused)
+                .and_then(|w| w.output.as_deref())
+        } else {
+            None
+        };
+
         let mut sorted: Vec<&Workspace> = workspaces
             .iter()
             .filter(|ws| {
-                !self.config.hide_empty
+                if let Some(out) = focused_output
+                    && ws.output.as_deref() != Some(out)
+                {
+                    return false;
+                }
+                self.config.show_empty
                     || ws.active_window_id.is_some()
                     || ws.is_active
                     || ws.is_focused
@@ -150,13 +175,13 @@ impl WorkspacesWidget {
                 .map(|w| w.id);
         }
 
-        let show_names = self.config.show_names;
+        let mode = self.config.display_mode;
         let layout_matches = self.buttons.len() == sorted.len()
             && self
                 .buttons
                 .iter()
                 .zip(&sorted)
-                .all(|(btn, ws)| btn.id == ws.id && btn.label == workspace_label(ws, show_names));
+                .all(|(btn, ws)| btn.id == ws.id && btn.label == workspace_label(ws, mode));
 
         let rebuilt = !layout_matches;
         if rebuilt {
@@ -166,14 +191,33 @@ impl WorkspacesWidget {
             self.buttons.clear();
 
             for ws in &sorted {
-                let label = workspace_label(ws, show_names);
+                let label = workspace_label(ws, mode);
                 let id = ws.id;
-                let button = gtk4::Button::builder()
-                    .label(&label)
-                    .can_focus(false)
-                    .focus_on_click(false)
-                    .css_classes(["workspace"])
-                    .build();
+                let mut classes = vec!["workspace"];
+                if mode == WorkspaceDisplayMode::Dot {
+                    classes.push("dot-mode");
+                }
+                let button = if mode == WorkspaceDisplayMode::Dot {
+                    gtk4::Button::builder()
+                        .can_focus(false)
+                        .focus_on_click(false)
+                        .css_classes(classes)
+                        .build()
+                } else {
+                    let lbl = gtk4::Label::builder()
+                        .label(&label)
+                        .halign(gtk4::Align::Center)
+                        .valign(gtk4::Align::Center)
+                        .xalign(0.5)
+                        .yalign(0.5)
+                        .build();
+                    gtk4::Button::builder()
+                        .child(&lbl)
+                        .can_focus(false)
+                        .focus_on_click(false)
+                        .css_classes(classes)
+                        .build()
+                };
 
                 if self.config.show_output_tooltip
                     && let Some(output) = &ws.output
@@ -207,13 +251,36 @@ impl WorkspacesWidget {
     }
 }
 
-fn workspace_label(ws: &Workspace, show_names: bool) -> String {
-    if show_names
-        && let Some(name) = ws.name.as_deref().filter(|n| !n.is_empty())
-    {
-        return name.to_owned();
+pub fn workspace_label(ws: &Workspace, mode: WorkspaceDisplayMode) -> String {
+    match mode {
+        WorkspaceDisplayMode::Dot => String::new(),
+        WorkspaceDisplayMode::Number => ws.idx.to_string(),
+        WorkspaceDisplayMode::Name => ws
+            .name
+            .as_deref()
+            .filter(|n| !n.is_empty())
+            .map_or_else(|| ws.idx.to_string(), str::to_owned),
+        WorkspaceDisplayMode::Roman => to_roman(ws.idx),
     }
-    ws.idx.to_string()
+}
+
+fn to_roman(n: u8) -> String {
+    const TABLE: &[(u8, &str)] = &[
+        (10, "X"),
+        (9, "IX"),
+        (5, "V"),
+        (4, "IV"),
+        (1, "I"),
+    ];
+    let mut rem = n.max(1);
+    let mut out = String::new();
+    for &(val, sym) in TABLE {
+        while rem >= val {
+            out.push_str(sym);
+            rem -= val;
+        }
+    }
+    out
 }
 
 fn toggle_class(widget: &impl IsA<gtk4::Widget>, class: &str, enabled: bool) {
@@ -221,5 +288,36 @@ fn toggle_class(widget: &impl IsA<gtk4::Widget>, class: &str, enabled: bool) {
         widget.add_css_class(class);
     } else {
         widget.remove_css_class(class);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_ws(idx: u8, name: Option<&str>) -> Workspace {
+        Workspace {
+            id: u64::from(idx),
+            idx,
+            name: name.map(str::to_owned),
+            output: Some("eDP-1".to_owned()),
+            is_urgent: false,
+            is_active: false,
+            is_focused: false,
+            active_window_id: None,
+        }
+    }
+
+    #[test]
+    fn formats_all_workspace_display_modes() {
+        let ws = mk_ws(4, Some("code"));
+        assert_eq!(workspace_label(&ws, WorkspaceDisplayMode::Number), "4");
+        assert_eq!(workspace_label(&ws, WorkspaceDisplayMode::Dot), "");
+        assert_eq!(workspace_label(&ws, WorkspaceDisplayMode::Name), "code");
+        assert_eq!(workspace_label(&ws, WorkspaceDisplayMode::Roman), "IV");
+        assert_eq!(
+            workspace_label(&mk_ws(9, None), WorkspaceDisplayMode::Roman),
+            "IX"
+        );
     }
 }

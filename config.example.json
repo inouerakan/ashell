@@ -1,19 +1,86 @@
 {
+  "$schema_version": 2,
+  "preset": {
+    "name": "pastel-bento",
+    "mode": "extend",
+    "load_user_widgets": true,
+    "allow_untrusted_sources": false
+  },
+  "typography": {
+    "font_family": "Inter, Plus Jakarta Sans, Noto Sans, sans-serif",
+    "mono_family": "JetBrains Mono, monospace",
+    "tabular_numbers": true,
+    "scale": 1.0,
+    "sizes": {
+      "bar_text_px": 13,
+      "bar_sub_px": 11,
+      "panel_title_px": 16,
+      "card_title_px": 14,
+      "card_body_px": 12,
+      "caption_px": 11,
+      "osd_value_px": 14
+    },
+    "weights": {
+      "regular": 400,
+      "medium": 500,
+      "semibold": 600,
+      "bold": 700
+    }
+  },
+  "geometry": {
+    "radii": {
+      "bar_px": 0,
+      "panel_card_px": 24,
+      "bento_card_px": 16,
+      "row_item_px": 14,
+      "input_px": 12,
+      "pill_px": 9999,
+      "thumbnail_px": 14,
+      "tooltip_px": 10
+    },
+    "spacing": {
+      "bar_padding_x_px": 10,
+      "bar_padding_y_px": 4,
+      "bar_item_gap_px": 6,
+      "panel_padding_px": 16,
+      "panel_section_gap_px": 12,
+      "card_padding_px": 14,
+      "row_padding_x_px": 12,
+      "row_padding_y_px": 10,
+      "row_gap_px": 8
+    },
+    "borders": {
+      "bar_width_px": 1,
+      "panel_width_px": 1,
+      "card_width_px": 1,
+      "active_ring_width_px": 2,
+      "style": "solid"
+    },
+    "shadows": {
+      "enabled": true,
+      "panel_shadow": "0 8px 24px rgba(28, 27, 31, 0.08)",
+      "toast_shadow": "0 6px 18px rgba(28, 27, 31, 0.10)",
+      "osd_shadow": "0 6px 16px rgba(28, 27, 31, 0.10)"
+    },
+    "icons": {
+      "bar_icon_px": 15,
+      "bar_button_size_px": 28,
+      "panel_header_button_px": 34,
+      "panel_icon_px": 16,
+      "tray_icon_px": 16
+    }
+  },
   "theme": {
-    "font_family": "\"Inter\", \"Plus Jakarta Sans\", \"Noto Sans\", sans-serif",
-    "font_size": 13,
-    "bar_opacity": 1.0,
-    "panel_opacity": 1.0,
-    "panel_radius": 24,
-    "card_radius": 16,
-    "pill_radius": 9999,
+    "bar_opacity": 0.96,
+    "panel_opacity": 0.98,
+    "backdrop_dim_opacity": 0.12,
     "colors": {
       "bg_surface": "#F9F5F8",
       "bg_elevated": "#FFFFFF",
       "bg_subtle": "#F2EEF1",
       "bg_muted": "#E5E3E8",
       "border_hairline": "rgba(28, 27, 31, 0.08)",
-      "border_strong": "rgba(28, 27, 31, 0.14)",
+      "border_strong": "rgba(28, 27, 31, 0.15)",
       "ink_primary": "#1C1B1F",
       "ink_secondary": "#6B6970",
       "ink_muted": "#9D9BA2",
@@ -26,148 +93,298 @@
       "accent_peach": "#F0BEA7",
       "accent_coral": "#F2999B",
       "accent_lavender": "#C5B8DE"
+    },
+    "component_overrides": {
+      "bar": {
+        "bg": null,
+        "border_color": null,
+        "text_color": null
+      },
+      "workspaces": {
+        "track_bg": null,
+        "active_pill_bg": null,
+        "active_text": null,
+        "inactive_text": null,
+        "urgent_bg": "#F2999B"
+      },
+      "window_title": {
+        "pill_bg": "transparent",
+        "text_color": null
+      },
+      "clock": {
+        "pill_bg": null,
+        "date_color": null,
+        "time_color": null
+      },
+      "quick_settings": {
+        "pill_bg": null,
+        "active_bg": null,
+        "icon_color": null
+      },
+      "sliders": {
+        "track_bg": null,
+        "fill_volume": "#B3D7E4",
+        "fill_mic": "#C5B8DE",
+        "fill_brightness": "#E5DA8A",
+        "knob_bg": "#FFFFFF"
+      }
     }
   },
   "bar": {
+    "enabled": true,
     "position": "top",
-    "height": 36,
-    "padding_x": 10,
-    "margin_top": 0,
-    "margin_bottom": 0,
-    "margin_left": 0,
-    "margin_right": 0,
-    "floating_radius": 0,
-    "icon_size": 15,
-    "show_window_title": true,
-    "window_title_max_chars": 64,
-    "show_wallpaper_button": true,
-    "show_workspaces": true,
-    "show_tray": true,
-    "show_screenshot_button": true,
-    "show_clipboard_button": true,
-    "show_notifications_button": true,
-    "show_quick_settings": true,
-    "show_wifi_button": false,
-    "show_audio_icon": true,
-    "show_battery": true,
-    "show_battery_percent": true,
-    "battery_low_threshold": 20,
-    "show_bluetooth_button": false,
-    "show_power_button": false,
-    "show_clock": true
+    "height_px": 38,
+    "exclusive_zone": true,
+    "floating": {
+      "enabled": false,
+      "margin_top_px": 8,
+      "margin_bottom_px": 0,
+      "margin_left_px": 12,
+      "margin_right_px": 12,
+      "radius_px": 16
+    },
+    "layout": {
+      "left": [
+        "wallpaper",
+        "workspaces"
+      ],
+      "center": [
+        "window_title"
+      ],
+      "right": [
+        "tray",
+        "clipboard",
+        "screenshot",
+        "quick_settings",
+        "clock"
+      ]
+    },
+    "modules": {
+      "wallpaper_button": {
+        "visible": true,
+        "icon": "preferences-desktop-wallpaper-symbolic",
+        "shape": "circle",
+        "tooltip": "Wallpaper Picker"
+      },
+      "workspaces": {
+        "visible": true,
+        "show_track_pill": true,
+        "display_mode": "number",
+        "show_empty": false,
+        "per_monitor": false,
+        "scroll_switch": true,
+        "scroll_invert": false,
+        "min_button_width_px": 26,
+        "button_padding_x_px": 8,
+        "active_width_px": 34,
+        "dot_size_px": 7,
+        "active_dot_width_px": 20
+      },
+      "window_title": {
+        "visible": true,
+        "hide_when_empty": true,
+        "empty_placeholder": "Desktop",
+        "max_chars": 48,
+        "ellipsize": "end",
+        "show_app_id_prefix": false,
+        "show_pill_background": false
+      },
+      "tray": {
+        "visible": true,
+        "icon_size_px": 16,
+        "spacing_px": 6,
+        "show_pill_background": true,
+        "ignored_apps": []
+      },
+      "quick_settings": {
+        "grouped": true,
+        "show_wifi": true,
+        "show_bluetooth": true,
+        "show_audio": true,
+        "show_battery": true,
+        "show_battery_percent": true,
+        "show_audio_percent": false,
+        "show_wifi_ssid": false,
+        "scroll_audio_step": 5
+      },
+      "clock": {
+        "visible": true,
+        "format_time": "%H:%M",
+        "format_date": "%a, %d %b",
+        "show_seconds": false,
+        "show_date": true,
+        "separator": "  ",
+        "show_pill_background": true,
+        "on_click_overlay": "notifications"
+      },
+      "notification_badge": {
+        "visible": true,
+        "show_count": false,
+        "show_dot_when_unread": true,
+        "hide_when_dnd": false
+      }
+    }
   },
-  "clock": {
-    "time_format": "%H:%M",
-    "date_format": "%a, %d %b",
-    "show_date": true
-  },
-  "workspaces": {
-    "hide_empty": false,
-    "show_output_tooltip": false,
-    "show_names": true,
-    "scroll_to_switch": true
-  },
-  "wallpaper": {
-    "pictures_dir": null,
-    "exclude_folders": [],
-    "columns": 3,
-    "panel_width": 720,
-    "panel_max_height": 440,
-    "transition_type": "grow",
-    "transition_duration": 0.6,
-    "transition_fps": 60,
-    "restore_on_startup": true,
-    "close_on_select": false
-  },
-  "clipboard": {
-    "max_entries": 50,
-    "panel_width": 380,
-    "list_height": 340,
-    "close_on_select": true
-  },
-  "wifi": {
-    "panel_width": 360,
-    "list_height": 276,
-    "auto_rescan_on_open": false
-  },
-  "screenshot": {
-    "panel_width": 320,
-    "capture_delay_ms": 260
-  },
-  "control_center": {
-    "panel_width": 380,
-    "show_quick_tiles": true,
-    "show_volume_slider": true,
-    "show_mic_slider": true,
-    "show_brightness_slider": true,
-    "show_sink_switcher": true,
-    "show_source_switcher": true,
-    "show_battery_card": true,
-    "show_power_profiles": true,
-    "show_media_card": true,
-    "show_session_button": true
-  },
-  "bluetooth": {
-    "panel_width": 360,
-    "list_height": 256,
-    "auto_discover_on_open": true
-  },
-  "session": {
-    "panel_width": 320,
-    "lock_command": "hyprlock",
-    "suspend_command": "systemctl suspend",
-    "reboot_command": "systemctl reboot",
-    "shutdown_command": "systemctl poweroff",
-    "confirm_destructive": true,
-    "show_lock": true,
-    "show_suspend": true,
-    "show_logout": true,
-    "show_reboot": true,
-    "show_shutdown": true
-  },
-  "launcher": {
-    "panel_width": 520,
-    "max_results": 8,
-    "max_height": 420,
-    "show_descriptions": true,
-    "show_icons": true,
-    "placeholder": "Cari aplikasi..."
-  },
-  "notifications": {
-    "enabled": true,
-    "panel_width": 380,
-    "list_height": 340,
-    "toast_width": 340,
-    "toast_position": "top-right",
-    "toast_margin_x": 12,
-    "toast_margin_y": 10,
-    "default_timeout_ms": 5000,
-    "max_toasts": 3,
-    "dnd_on_startup": false
-  },
-  "tray": {
-    "enabled": true,
-    "icon_size": 15
-  },
-  "osd": {
-    "enabled": true,
-    "position": "bottom",
-    "width": 248,
-    "margin": 36,
-    "timeout_ms": 1500,
-    "volume_step": 5,
-    "brightness_step": 5
+  "panels": {
+    "common": {
+      "gap_from_bar_px": 8,
+      "edge_margin_px": 12,
+      "close_on_backdrop_click": true,
+      "close_on_escape": true
+    },
+    "wallpaper": {
+      "anchor": "top-center",
+      "width_px": 680,
+      "max_height_px": 460,
+      "columns": 3,
+      "tile_width_px": 196,
+      "tile_height_px": 110,
+      "tile_gap_px": 10,
+      "show_folder_tabs": true,
+      "show_active_badge": true,
+      "pictures_dir": null,
+      "excluded_folders": [
+        "Screenshots"
+      ],
+      "awww_transition_type": "grow",
+      "awww_transition_fps": 60,
+      "awww_transition_duration": 0.8
+    },
+    "wifi": {
+      "anchor": "top-right",
+      "width_px": 360,
+      "max_list_height_px": 300,
+      "show_hero_card": true,
+      "show_signal_percent": true,
+      "show_security_badge": true,
+      "show_saved_badge": true,
+      "auto_rescan_on_open": true
+    },
+    "bluetooth": {
+      "anchor": "top-right",
+      "width_px": 350,
+      "max_list_height_px": 300,
+      "auto_discovery_on_open": true,
+      "show_battery_badge": true,
+      "hide_unnamed_devices": true
+    },
+    "control_center": {
+      "anchor": "top-right",
+      "width_px": 380,
+      "sections_order": [
+        "quick_tiles",
+        "sliders",
+        "media",
+        "power_profiles"
+      ],
+      "show_quick_tiles": true,
+      "show_volume_slider": true,
+      "show_mic_slider": true,
+      "show_brightness_slider": true,
+      "show_media_card": true,
+      "show_media_album_art": true,
+      "fetch_remote_album_art": true,
+      "show_power_profiles": true,
+      "volume_max_percent": 120,
+      "audio_step_percent": 5,
+      "brightness_step_percent": 5
+    },
+    "clipboard": {
+      "anchor": "top-right",
+      "width_px": 380,
+      "max_list_height_px": 360,
+      "max_entries": 50,
+      "show_search_bar": true,
+      "close_after_copy": true,
+      "preview_max_lines": 2,
+      "ignore_password_managers": true
+    },
+    "screenshot": {
+      "anchor": "top-right",
+      "width_px": 280,
+      "close_before_capture_delay_ms": 120,
+      "show_area": true,
+      "show_window": true,
+      "show_screen": true
+    },
+    "session": {
+      "anchor": "top-right",
+      "width_px": 300,
+      "require_double_click_confirm": true,
+      "confirm_timeout_ms": 3500,
+      "lock_command": "hyprlock",
+      "show_lock": true,
+      "show_suspend": true,
+      "show_logout": true,
+      "show_reboot": true,
+      "show_shutdown": true
+    },
+    "launcher": {
+      "anchor": "top-center",
+      "top_offset_px": 96,
+      "width_px": 540,
+      "max_results": 8,
+      "icon_size_px": 28,
+      "show_descriptions": true,
+      "show_exec_hint": false,
+      "use_frecency": true,
+      "placeholder": "Search applications..."
+    },
+    "notifications": {
+      "anchor": "top-right",
+      "width_px": 380,
+      "max_list_height_px": 420,
+      "max_history": 50,
+      "show_app_icon": true,
+      "show_timestamp": true
+    },
+    "toasts": {
+      "enabled": true,
+      "anchor": "top-right",
+      "margin_top_px": 12,
+      "margin_right_px": 12,
+      "width_px": 340,
+      "max_visible": 4,
+      "default_timeout_ms": 4500,
+      "critical_timeout_ms": 0,
+      "pause_on_hover": true
+    },
+    "osd": {
+      "enabled": true,
+      "anchor": "bottom-center",
+      "margin_px": 48,
+      "width_px": 240,
+      "height_px": 46,
+      "timeout_ms": 1400,
+      "show_percentage": true,
+      "bar_height_px": 8
+    }
   },
   "animations": {
     "enabled": true,
     "reduce_motion": false,
     "speed_multiplier": 1.0,
-    "reveal_duration_ms": 220,
     "spring_presets": {
-      "bento": { "damping_ratio": 0.78, "stiffness": 620.0, "epsilon": 0.0005 },
-      "snappy": { "damping_ratio": 0.85, "stiffness": 800.0, "epsilon": 0.0005 },
-      "bouncy": { "damping_ratio": 0.65, "stiffness": 560.0, "epsilon": 0.0005 },
-      "silky": { "damping_ratio": 1.0, "stiffness": 420.0, "epsilon": 0.0005 }
+      "bento": {
+        "damping_ratio": 0.78,
+        "stiffness": 620.0,
+        "epsilon": 0.0005
+      },
+      "snappy": {
+        "damping_ratio": 0.86,
+        "stiffness": 820.0,
+        "epsilon": 0.0005
+      },
+      "bouncy": {
+        "damping_ratio": 0.65,
+        "stiffness": 560.0,
+        "epsilon": 0.0005
+      },
+      "silky": {
+        "damping_ratio": 1.0,
+        "stiffness": 420.0,
+        "epsilon": 0.0005
+      }
     },
     "workspace_indicator": {
       "enabled": true,
@@ -177,20 +394,57 @@
     "stagger": {
       "enabled": true,
       "delay_ms": 22,
-      "max_items": 8
+      "max_items": 8,
+      "offset_y_px": 10.0
     },
     "panels": {
       "default": {
-        "open": { "kind": "spring-drop", "spring": "bento" },
-        "close": { "kind": "spring-drop", "spring": "snappy" }
-      },
-      "wifi": {
-        "open": { "kind": "hinge-3d", "spring": "bento" },
-        "close": { "kind": "shader", "shader": "genie-up.glsl", "duration_ms": 220 }
+        "open": {
+          "kind": "spring-drop",
+          "spring": "bento",
+          "from_y": -18.0,
+          "from_scale": 0.95
+        },
+        "close": {
+          "kind": "spring-drop",
+          "spring": "snappy",
+          "from_y": -14.0,
+          "from_scale": 0.96
+        }
       },
       "launcher": {
-        "open": { "kind": "pop-origin", "spring": "bouncy", "from_scale": 0.9 },
-        "close": { "kind": "shader", "shader": "pixel-dissolve.glsl", "duration_ms": 200 }
+        "open": {
+          "kind": "pop-origin",
+          "spring": "bouncy",
+          "from_scale": 0.9
+        },
+        "close": {
+          "kind": "shader",
+          "shader": "pixel-dissolve.glsl",
+          "duration_ms": 200
+        }
+      },
+      "wifi": {
+        "open": {
+          "kind": "hinge-3d",
+          "spring": "bento"
+        },
+        "close": {
+          "kind": "shader",
+          "shader": "genie-up.glsl",
+          "duration_ms": 220
+        }
+      },
+      "osd": {
+        "open": {
+          "kind": "pop-origin",
+          "spring": "snappy",
+          "from_scale": 0.92
+        },
+        "close": {
+          "kind": "fade",
+          "duration_ms": 140
+        }
       }
     }
   },

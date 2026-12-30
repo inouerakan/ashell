@@ -24,6 +24,10 @@ struct NotifCenterInner {
     list_scroll: gtk4::ScrolledWindow,
     list_box: gtk4::Box,
     daemon: NotificationDaemon,
+    show_app_icon: bool,
+    show_timestamp: bool,
+    close_on_backdrop_click: bool,
+    close_on_escape: bool,
     is_open: bool,
     on_open_changed: Rc<dyn Fn(bool)>,
 }
@@ -164,6 +168,10 @@ impl NotificationCenterPanel {
             list_scroll: scroll,
             list_box,
             daemon: daemon.clone(),
+            show_app_icon: true,
+            show_timestamp: true,
+            close_on_backdrop_click: true,
+            close_on_escape: true,
             is_open: false,
             on_open_changed: Rc::new(on_open_changed),
         }));
@@ -211,6 +219,9 @@ impl NotificationCenterPanel {
         let card_ref = card.clone();
         let backdrop_ref = backdrop.clone();
         click_outside.connect_pressed(move |_, _, x, y| {
+            if !panel_bg.inner.borrow().close_on_backdrop_click {
+                return;
+            }
             let inside = card_ref
                 .compute_bounds(&backdrop_ref)
                 .is_some_and(|b| b.contains_point(&graphene::Point::new(x as f32, y as f32)));
@@ -223,7 +234,7 @@ impl NotificationCenterPanel {
         let key_ctrl = gtk4::EventControllerKey::new();
         let panel_key = panel.clone();
         key_ctrl.connect_key_pressed(move |_, key, _, _| {
-            if key == gdk::Key::Escape {
+            if key == gdk::Key::Escape && panel_key.inner.borrow().close_on_escape {
                 panel_key.close();
                 glib::Propagation::Stop
             } else {
@@ -236,8 +247,14 @@ impl NotificationCenterPanel {
     }
 
     pub fn apply_config(&self, config: &Config) {
+        let n = &config.panels.notifications;
+        let common = &config.panels.common;
         let (anim_box, card, list_scroll) = {
-            let guard = self.inner.borrow();
+            let mut guard = self.inner.borrow_mut();
+            guard.show_app_icon = n.show_app_icon;
+            guard.show_timestamp = n.show_timestamp;
+            guard.close_on_backdrop_click = common.close_on_backdrop_click;
+            guard.close_on_escape = common.close_on_escape;
             (
                 guard.anim_box.clone(),
                 guard.card.clone(),
@@ -246,17 +263,20 @@ impl NotificationCenterPanel {
         };
         let panel_anim = config.animations.resolve_panel(
             "notifications",
-            config.bar.position == BarPosition::Bottom,
-            0.82,
+            config.bar.position == BarPosition::Bottom || n.anchor.is_bottom(),
+            n.anchor.origin_x(),
         );
         crate::ui::apply_anim_overlay_layout(
             &anim_box,
             &card,
             config.bar.position,
-            config.notifications.panel_width,
+            n.anchor,
+            n.width_px,
+            common.edge_margin_px,
+            common.gap_from_bar_px,
             panel_anim,
         );
-        crate::ui::set_fixed_scroll_height(&list_scroll, config.notifications.list_height);
+        crate::ui::set_fixed_scroll_height(&list_scroll, n.max_list_height_px);
     }
 
     pub fn open(&self, _bar_height: i32) {
@@ -277,7 +297,6 @@ impl NotificationCenterPanel {
         daemon.mark_all_read();
         self.refresh();
 
-        anim_box.set_margin_top(0);
         window.set_keyboard_mode(KeyboardMode::OnDemand);
         window.set_visible(true);
         on_open_changed(true);
@@ -310,13 +329,15 @@ impl NotificationCenterPanel {
     }
 
     fn refresh(&self) {
-        let (meta_label, dnd_btn, list_box, daemon) = {
+        let (meta_label, dnd_btn, list_box, daemon, show_app_icon, show_timestamp) = {
             let guard = self.inner.borrow();
             (
                 guard.meta_label.clone(),
                 guard.dnd_btn.clone(),
                 guard.list_box.clone(),
                 guard.daemon.clone(),
+                guard.show_app_icon,
+                guard.show_timestamp,
             )
         };
 
@@ -354,12 +375,24 @@ impl NotificationCenterPanel {
             .map_or(0, |d| d.as_secs());
 
         for notif in &items {
-            list_box.append(&build_history_row(notif, now, daemon.clone()));
+            list_box.append(&build_history_row(
+                notif,
+                now,
+                show_app_icon,
+                show_timestamp,
+                daemon.clone(),
+            ));
         }
     }
 }
 
-fn build_history_row(notif: &Notification, now: u64, daemon: NotificationDaemon) -> gtk4::Box {
+fn build_history_row(
+    notif: &Notification,
+    now: u64,
+    show_app_icon: bool,
+    show_timestamp: bool,
+    daemon: NotificationDaemon,
+) -> gtk4::Box {
     let mut classes = vec!["notif-row"];
     if notif.urgency >= 2 {
         classes.push("critical");
@@ -405,8 +438,23 @@ fn build_history_row(notif: &Notification, now: u64, daemon: NotificationDaemon)
         del_btn.connect_clicked(move |_| d.dismiss(id, 2));
     }
 
+    if show_app_icon {
+        let icon_name = if notif.app_icon.trim().is_empty() {
+            "preferences-system-notifications-symbolic"
+        } else {
+            &notif.app_icon
+        };
+        let icon = gtk4::Image::builder()
+            .icon_name(icon_name)
+            .pixel_size(14)
+            .valign(gtk4::Align::Center)
+            .build();
+        top.append(&icon);
+    }
     top.append(&app_lbl);
-    top.append(&age_lbl);
+    if show_timestamp {
+        top.append(&age_lbl);
+    }
     top.append(&del_btn);
     row.append(&top);
 
