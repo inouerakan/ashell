@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use gtk4::gio::{self, FileMonitorEvent, prelude::*};
 use serde::Deserialize;
 
+pub use crate::anim::AnimationsConfig;
+
 const VALID_TRANSITIONS: &[&str] = &[
     "none", "simple", "fade", "left", "right", "top", "bottom", "wipe", "wave", "grow", "center",
     "any", "outer", "random",
@@ -313,32 +315,6 @@ impl Default for ScreenshotConfig {
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default)]
-pub struct AnimationsConfig {
-    pub enabled: bool,
-    pub reveal_duration_ms: u32,
-}
-
-impl Default for AnimationsConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            reveal_duration_ms: 220,
-        }
-    }
-}
-
-impl AnimationsConfig {
-    pub fn effective_reveal_ms(&self) -> u32 {
-        if self.enabled {
-            self.reveal_duration_ms
-        } else {
-            0
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(default)]
 pub struct ControlCenterConfig {
     pub panel_width: i32,
     pub show_quick_tiles: bool,
@@ -545,6 +521,9 @@ pub struct CustomModuleConfig {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    /// Optional active preset name under `~/.config/ashell/presets/<name>/`.
+    /// When omitted, defaults to persisted preset state or embedded `pastel-bento`.
+    pub preset: Option<String>,
     pub theme: ThemeConfig,
     pub bar: BarConfig,
     pub clock: ClockConfig,
@@ -658,7 +637,7 @@ impl Config {
         self.osd.volume_step = self.osd.volume_step.clamp(1, 25);
         self.osd.brightness_step = self.osd.brightness_step.clamp(1, 25);
 
-        self.animations.reveal_duration_ms = self.animations.reveal_duration_ms.clamp(0, 1000);
+        self.animations = self.animations.sanitize();
         self
     }
 
@@ -843,6 +822,41 @@ mod tests {
         let parsed: Config = serde_json::from_str(raw).unwrap();
         let sanitized = parsed.clone().sanitize();
         assert_eq!(parsed, sanitized);
+    }
+
+    #[test]
+    fn v03_config_without_v2_animations_fields_uses_smooth_defaults() {
+        // v0.3 config with no animations block at all
+        let minimal: Config = serde_json::from_str("{}").unwrap();
+        let minimal = minimal.sanitize();
+        assert!(minimal.animations.enabled);
+        assert!(!minimal.animations.reduce_motion);
+        assert!(minimal.animations.spring_presets.contains_key("bento"));
+        assert!(minimal.animations.spring_presets.contains_key("snappy"));
+        assert!(minimal.animations.spring_presets.contains_key("bouncy"));
+        assert!(minimal.animations.spring_presets.contains_key("silky"));
+
+        // v0.3 config with only reveal_duration_ms + v2 per-panel presets
+        let v2_partial = r##"{
+            "animations": {
+                "enabled": true,
+                "reduce_motion": false,
+                "speed_multiplier": 1.2,
+                "reveal_duration_ms": 300,
+                "panels": {
+                    "control_center": {
+                        "open": { "kind": "hinge-3d", "spring": "bento" },
+                        "close": { "kind": "slide-edge", "spring": "snappy" }
+                    }
+                }
+            }
+        }"##;
+        let cfg: Config = serde_json::from_str::<Config>(v2_partial)
+            .unwrap()
+            .sanitize();
+        let cc = cfg.animations.resolve_panel("control_center", false, 0.85);
+        assert_eq!(cc.open.perspective, 900.0);
+        assert!(cc.close.slide_edge.is_some());
     }
 
     #[test]

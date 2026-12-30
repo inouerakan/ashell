@@ -6,6 +6,7 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
+use crate::anim::AnimBox;
 use crate::config::{BarPosition, Config};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,7 +18,7 @@ pub enum OsdKind {
 
 struct OsdInner {
     window: gtk4::ApplicationWindow,
-    revealer: gtk4::Revealer,
+    anim_box: AnimBox,
     pill: gtk4::Box,
     icon: gtk4::Image,
     label: gtk4::Label,
@@ -29,7 +30,8 @@ struct OsdInner {
     is_shown: bool,
 }
 
-/// Click-through floating OSD pill for volume, microphone, and brightness changes.
+/// Click-through floating OSD pill for volume, microphone, and brightness changes,
+/// animated via [`AnimBox`] with snappy spring physics and zero idle CPU.
 #[derive(Clone)]
 pub struct OsdWindow {
     inner: Rc<RefCell<OsdInner>>,
@@ -103,15 +105,11 @@ impl OsdWindow {
         pill.append(&icon_chip);
         pill.append(&col);
 
-        let revealer = gtk4::Revealer::builder()
-            .transition_type(gtk4::RevealerTransitionType::Crossfade)
-            .transition_duration(140)
-            .reveal_child(false)
-            .halign(gtk4::Align::Center)
-            .valign(gtk4::Align::End)
-            .can_target(false)
-            .child(&pill)
-            .build();
+        let anim_box = AnimBox::new();
+        anim_box.set_halign(gtk4::Align::Center);
+        anim_box.set_valign(gtk4::Align::End);
+        anim_box.set_can_target(false);
+        anim_box.set_child(Some(&pill));
 
         let window = gtk4::ApplicationWindow::builder()
             .application(app)
@@ -119,7 +117,7 @@ impl OsdWindow {
             .can_focus(false)
             .can_target(false)
             .css_classes(["ashell-osd-window"])
-            .child(&revealer)
+            .child(&anim_box)
             .build();
 
         window.init_layer_shell();
@@ -135,7 +133,7 @@ impl OsdWindow {
 
         let inner = Rc::new(RefCell::new(OsdInner {
             window: window.clone(),
-            revealer: revealer.clone(),
+            anim_box: anim_box.clone(),
             pill,
             icon,
             label,
@@ -148,7 +146,7 @@ impl OsdWindow {
         }));
 
         let inner_weak = Rc::downgrade(&inner);
-        revealer.connect_child_revealed_notify(move |rev| {
+        anim_box.set_on_closed(move || {
             let Some(rc) = inner_weak.upgrade() else {
                 return;
             };
@@ -156,7 +154,7 @@ impl OsdWindow {
                 let Ok(guard) = rc.try_borrow() else {
                     return;
                 };
-                if rev.is_child_revealed() || guard.is_shown {
+                if guard.is_shown {
                     return;
                 }
                 guard.window.clone()
@@ -168,32 +166,33 @@ impl OsdWindow {
     }
 
     pub fn apply_config(&self, config: &Config) {
-        let (window, revealer, pill) = {
+        let (window, anim_box, pill) = {
             let mut guard = self.inner.borrow_mut();
             guard.enabled = config.osd.enabled;
             guard.timeout_ms = config.osd.timeout_ms;
             (
                 guard.window.clone(),
-                guard.revealer.clone(),
+                guard.anim_box.clone(),
                 guard.pill.clone(),
             )
         };
         pill.set_width_request(config.osd.width);
-        revealer.set_transition_duration(if config.animations.enabled { 140 } else { 0 });
+        let at_bottom = config.osd.position == BarPosition::Bottom;
+        anim_box.set_panel_anim(config.animations.resolve_osd(at_bottom));
         match config.osd.position {
             BarPosition::Top => {
                 window.set_anchor(Edge::Top, true);
                 window.set_anchor(Edge::Bottom, false);
                 window.set_margin(Edge::Top, config.osd.margin);
                 window.set_margin(Edge::Bottom, 0);
-                revealer.set_valign(gtk4::Align::Start);
+                anim_box.set_valign(gtk4::Align::Start);
             }
             BarPosition::Bottom => {
                 window.set_anchor(Edge::Top, false);
                 window.set_anchor(Edge::Bottom, true);
                 window.set_margin(Edge::Top, 0);
                 window.set_margin(Edge::Bottom, config.osd.margin);
-                revealer.set_valign(gtk4::Align::End);
+                anim_box.set_valign(gtk4::Align::End);
             }
         }
         if !config.osd.enabled {
@@ -250,7 +249,7 @@ impl OsdWindow {
             ),
         };
 
-        let (window, revealer, pill, icon, label, bar, pct_label, timeout_ms) = {
+        let (window, anim_box, pill, icon, label, bar, pct_label, timeout_ms) = {
             let mut guard = self.inner.borrow_mut();
             if let Some(src) = guard.hide_source.take() {
                 src.remove();
@@ -258,7 +257,7 @@ impl OsdWindow {
             guard.is_shown = true;
             (
                 guard.window.clone(),
-                guard.revealer.clone(),
+                guard.anim_box.clone(),
                 guard.pill.clone(),
                 guard.icon.clone(),
                 guard.label.clone(),
@@ -278,27 +277,24 @@ impl OsdWindow {
         pill.add_css_class(accent_class);
 
         window.set_visible(true);
-        revealer.set_reveal_child(true);
+        anim_box.open();
 
         let inner_weak = Rc::downgrade(&self.inner);
-        let src = glib::timeout_add_local_once(Duration::from_millis(u64::from(timeout_ms)), move || {
-            let Some(rc) = inner_weak.upgrade() else {
-                return;
-            };
-            let (rev, win, was_revealed) = {
-                let Ok(mut guard) = rc.try_borrow_mut() else {
+        let src =
+            glib::timeout_add_local_once(Duration::from_millis(u64::from(timeout_ms)), move || {
+                let Some(rc) = inner_weak.upgrade() else {
                     return;
                 };
-                guard.hide_source = None;
-                guard.is_shown = false;
-                let was_rev = guard.revealer.is_child_revealed();
-                (guard.revealer.clone(), guard.window.clone(), was_rev)
-            };
-            rev.set_reveal_child(false);
-            if !was_revealed {
-                win.set_visible(false);
-            }
-        });
+                let anim = {
+                    let Ok(mut guard) = rc.try_borrow_mut() else {
+                        return;
+                    };
+                    guard.hide_source = None;
+                    guard.is_shown = false;
+                    guard.anim_box.clone()
+                };
+                anim.close();
+            });
         if let Ok(mut guard) = self.inner.try_borrow_mut() {
             guard.hide_source = Some(src);
         }

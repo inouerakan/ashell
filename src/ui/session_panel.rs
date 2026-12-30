@@ -8,9 +8,9 @@ use gtk4::graphene;
 use gtk4::prelude::*;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
-use crate::config::Config;
+use crate::anim::AnimBox;
+use crate::config::{BarPosition, Config};
 
-const REVEAL_DURATION_MS: u32 = 220;
 const CARD_WIDTH: i32 = 320;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,7 +37,7 @@ struct ActionRow {
 
 struct SessionPanelInner {
     window: gtk4::ApplicationWindow,
-    revealer: gtk4::Revealer,
+    anim_box: AnimBox,
     card: gtk4::Box,
     rows: Vec<ActionRow>,
     pending_confirm: Option<SessionAction>,
@@ -76,7 +76,7 @@ impl SessionPanel {
         let card = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .width_request(CARD_WIDTH)
-            .css_classes(["dropdown-card", "session-panel"])
+            .css_classes(["dropdown-card", "session-panel", "anim-managed"])
             .build();
 
         let header = gtk4::Box::builder()
@@ -124,23 +124,19 @@ impl SessionPanel {
             .spacing(8)
             .build();
 
-        let revealer = gtk4::Revealer::builder()
-            .transition_type(gtk4::RevealerTransitionType::SlideDown)
-            .transition_duration(REVEAL_DURATION_MS)
-            .reveal_child(false)
-            .hexpand(true)
-            .halign(gtk4::Align::End)
-            .valign(gtk4::Align::Start)
-            .margin_end(10)
-            .child(&card)
-            .build();
+        let anim_box = AnimBox::new();
+        anim_box.set_hexpand(true);
+        anim_box.set_halign(gtk4::Align::End);
+        anim_box.set_valign(gtk4::Align::Start);
+        anim_box.set_margin_end(10);
+        anim_box.set_child(Some(&card));
 
         let backdrop = gtk4::Box::builder()
             .hexpand(true)
             .vexpand(true)
             .css_classes(["picker-backdrop"])
             .build();
-        backdrop.append(&revealer);
+        backdrop.append(&anim_box);
 
         let window = gtk4::ApplicationWindow::builder()
             .application(app)
@@ -162,7 +158,7 @@ impl SessionPanel {
 
         let inner = Rc::new(RefCell::new(SessionPanelInner {
             window: window.clone(),
-            revealer: revealer.clone(),
+            anim_box: anim_box.clone(),
             card: card.clone(),
             rows: Vec::new(),
             pending_confirm: None,
@@ -234,7 +230,7 @@ impl SessionPanel {
         card.append(&options);
 
         let inner_weak = Rc::downgrade(&panel.inner);
-        revealer.connect_child_revealed_notify(move |rev| {
+        anim_box.set_on_closed(move || {
             let Some(rc) = inner_weak.upgrade() else {
                 return;
             };
@@ -242,7 +238,7 @@ impl SessionPanel {
                 let Ok(guard) = rc.try_borrow() else {
                     return;
                 };
-                if rev.is_child_revealed() || guard.is_open {
+                if guard.is_open {
                     return;
                 }
                 guard.window.clone()
@@ -284,7 +280,7 @@ impl SessionPanel {
     }
 
     pub fn apply_config(&self, config: &Config) {
-        let (revealer, card, row_vis) = {
+        let (anim_box, card, row_vis) = {
             let mut guard = self.inner.borrow_mut();
             guard.confirm_destructive = config.session.confirm_destructive;
             guard.lock_command = config.session.lock_command.clone();
@@ -305,23 +301,28 @@ impl SessionPanel {
                     (r.row.clone(), show)
                 })
                 .collect();
-            (guard.revealer.clone(), guard.card.clone(), vis)
+            (guard.anim_box.clone(), guard.card.clone(), vis)
         };
         for (row, show) in row_vis {
             row.set_visible(show);
         }
-        crate::ui::apply_overlay_layout(
-            &revealer,
+        let panel_anim = config.animations.resolve_panel(
+            "session",
+            config.bar.position == BarPosition::Bottom,
+            0.9,
+        );
+        crate::ui::apply_anim_overlay_layout(
+            &anim_box,
             &card,
             config.bar.position,
             config.session.panel_width,
-            config.animations.effective_reveal_ms(),
+            panel_anim,
         );
     }
 
     pub fn open(&self, _bar_height: i32) {
         self.reset_confirm();
-        let (window, revealer, card, on_open_changed) = {
+        let (window, anim_box, on_open_changed) = {
             let mut inner = self.inner.borrow_mut();
             if inner.is_open {
                 return;
@@ -329,54 +330,36 @@ impl SessionPanel {
             inner.is_open = true;
             (
                 inner.window.clone(),
-                inner.revealer.clone(),
-                inner.card.clone(),
+                inner.anim_box.clone(),
                 Rc::clone(&inner.on_open_changed),
             )
         };
 
-        revealer.set_margin_top(0);
+        anim_box.set_margin_top(0);
         window.set_keyboard_mode(KeyboardMode::OnDemand);
         window.set_visible(true);
         on_open_changed(true);
-
-        let inner_weak = Rc::downgrade(&self.inner);
-        glib::idle_add_local_once(move || {
-            let Some(rc) = inner_weak.upgrade() else {
-                return;
-            };
-            if rc.borrow().is_open {
-                card.add_css_class("open");
-                revealer.set_reveal_child(true);
-            }
-        });
+        anim_box.open();
     }
 
     pub fn close(&self) {
         self.reset_confirm();
-        let (window, revealer, card, on_open_changed, was_revealed) = {
+        let (window, anim_box, on_open_changed) = {
             let mut inner = self.inner.borrow_mut();
             if !inner.is_open {
                 return;
             }
             inner.is_open = false;
-            let was_rev = inner.revealer.is_child_revealed();
             (
                 inner.window.clone(),
-                inner.revealer.clone(),
-                inner.card.clone(),
+                inner.anim_box.clone(),
                 Rc::clone(&inner.on_open_changed),
-                was_rev,
             )
         };
 
+        window.set_keyboard_mode(KeyboardMode::None);
         on_open_changed(false);
-        card.remove_css_class("open");
-        revealer.set_reveal_child(false);
-        if !was_revealed {
-            window.set_keyboard_mode(KeyboardMode::None);
-            window.set_visible(false);
-        }
+        anim_box.close();
     }
 
     fn reset_confirm(&self) {

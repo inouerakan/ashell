@@ -4,7 +4,8 @@ use std::rc::Rc;
 use gtk4::glib;
 use gtk4::prelude::*;
 
-use crate::config::WorkspacesConfig;
+use crate::anim::{SlidingIndicator, SpringParams};
+use crate::config::{Config, WorkspacesConfig};
 use crate::niri::{Workspace, focus_workspace};
 
 struct RenderedButton {
@@ -20,21 +21,32 @@ struct ScrollState {
 }
 
 pub struct WorkspacesWidget {
-    container: gtk4::Box,
+    outer: gtk4::Box,
+    indicator: SlidingIndicator,
+    strip: gtk4::Box,
     buttons: Vec<RenderedButton>,
     config: WorkspacesConfig,
     scroll_state: Rc<RefCell<ScrollState>>,
 }
 
 impl WorkspacesWidget {
-    pub fn new(config: WorkspacesConfig) -> Self {
-        let container = gtk4::Box::builder()
+    pub fn new(config: &Config) -> Self {
+        let strip = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .css_classes(["workspaces-strip"])
+            .build();
+
+        let indicator = SlidingIndicator::new();
+        indicator.set_child(Some(&strip));
+
+        let outer = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
             .css_classes(["workspaces"])
             .build();
+        outer.append(&indicator);
 
         let scroll_state = Rc::new(RefCell::new(ScrollState {
-            enabled: config.scroll_to_switch,
+            enabled: config.workspaces.scroll_to_switch,
             ids: Vec::new(),
             active_id: None,
         }));
@@ -64,28 +76,55 @@ impl WorkspacesWidget {
             }
             glib::Propagation::Stop
         });
-        container.add_controller(scroll_ctrl);
+        outer.add_controller(scroll_ctrl);
 
-        Self {
-            container,
+        let mut widget = Self {
+            outer,
+            indicator,
+            strip,
             buttons: Vec::new(),
-            config,
+            config: config.workspaces.clone(),
             scroll_state,
-        }
+        };
+        widget.apply_indicator_config(config);
+        widget
     }
 
     pub fn widget(&self) -> &gtk4::Box {
-        &self.container
+        &self.outer
     }
 
-    pub fn set_config(&mut self, config: WorkspacesConfig, workspaces: &[Workspace]) {
-        self.scroll_state.borrow_mut().enabled = config.scroll_to_switch;
-        self.config = config;
-        self.buttons.clear();
-        while let Some(child) = self.container.first_child() {
-            self.container.remove(&child);
+    pub fn set_config(&mut self, config: &Config, workspaces: &[Workspace]) {
+        self.apply_indicator_config(config);
+        let ws_changed = self.config != config.workspaces;
+        self.scroll_state.borrow_mut().enabled = config.workspaces.scroll_to_switch;
+        self.config = config.workspaces.clone();
+        if ws_changed {
+            self.buttons.clear();
+            while let Some(child) = self.strip.first_child() {
+                self.strip.remove(&child);
+            }
+            self.indicator.reset();
         }
         self.update(workspaces);
+    }
+
+    fn apply_indicator_config(&mut self, config: &Config) {
+        let ind_enabled = config.animations.enabled
+            && !config.animations.reduce_motion
+            && config.animations.workspace_indicator.enabled;
+        let spring = config.animations.resolve_spring(
+            Some(&config.animations.workspace_indicator.spring),
+            SpringParams::snappy(),
+        );
+        self.indicator.configure(
+            ind_enabled,
+            spring,
+            config.animations.workspace_indicator.stretch,
+            config.animations.speed_multiplier,
+            config.theme.pill_radius,
+        );
+        toggle_class(&self.outer, "has-sliding-indicator", ind_enabled);
     }
 
     pub fn update(&mut self, workspaces: &[Workspace]) {
@@ -119,9 +158,10 @@ impl WorkspacesWidget {
                 .zip(&sorted)
                 .all(|(btn, ws)| btn.id == ws.id && btn.label == workspace_label(ws, show_names));
 
-        if !layout_matches {
-            while let Some(child) = self.container.first_child() {
-                self.container.remove(&child);
+        let rebuilt = !layout_matches;
+        if rebuilt {
+            while let Some(child) = self.strip.first_child() {
+                self.strip.remove(&child);
             }
             self.buttons.clear();
 
@@ -145,16 +185,24 @@ impl WorkspacesWidget {
                     focus_workspace(id);
                 });
 
-                self.container.append(&button);
+                self.strip.append(&button);
                 self.buttons.push(RenderedButton { id, label, button });
             }
         }
 
+        let mut primary_btn: Option<gtk4::Button> = None;
         for (rendered, ws) in self.buttons.iter().zip(&sorted) {
             toggle_class(&rendered.button, "occupied", ws.active_window_id.is_some());
             toggle_class(&rendered.button, "active", ws.is_active);
             toggle_class(&rendered.button, "focused", ws.is_focused);
             toggle_class(&rendered.button, "urgent", ws.is_urgent);
+            if ws.is_focused || (ws.is_active && primary_btn.is_none()) {
+                primary_btn = Some(rendered.button.clone());
+            }
+        }
+
+        if self.indicator.is_enabled() {
+            self.indicator.set_target(primary_btn.as_ref(), rebuilt);
         }
     }
 }

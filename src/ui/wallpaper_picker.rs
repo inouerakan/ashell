@@ -11,15 +11,17 @@ use gtk4::pango::EllipsizeMode;
 use gtk4::prelude::*;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
+use crate::anim::{AnimBox, SlidingIndicator, SpringParams};
+use crate::config::BarPosition;
 use crate::wallpaper::{
     PickerCommand, PickerEvent, WallpaperEntry, WallpaperFolder, WallpaperState, WorkerHandle,
 };
 
-const REVEAL_DURATION_MS: u32 = 220;
 const STACK_FADE_MS: u32 = 180;
+const DEFERRED_CLEAR_SECS: u32 = 3;
+const THUMB_FLUSH_BATCH: usize = 3;
 const CARD_WIDTH: i32 = 720;
-const THUMB_WIDTH: i32 = 208;
-const THUMB_HEIGHT: i32 = 117;
+const DEFAULT_THUMB_HEIGHT: i32 = 112;
 
 struct GridPage {
     flow: gtk4::FlowBox,
@@ -56,10 +58,11 @@ impl GridPage {
 
 struct PickerInner {
     window: gtk4::ApplicationWindow,
-    revealer: gtk4::Revealer,
+    anim_box: AnimBox,
     card: gtk4::Box,
     meta_label: gtk4::Label,
     error_label: gtk4::Label,
+    folder_indicator: SlidingIndicator,
     folder_box: gtk4::Box,
     folder_buttons: HashMap<PathBuf, gtk4::Button>,
     stack: gtk4::Stack,
@@ -71,6 +74,14 @@ struct PickerInner {
     state: WallpaperState,
     selected_folder: Option<PathBuf>,
     active_gen: u64,
+    folders_gen: u64,
+    stack_fade_ms: u32,
+    thumb_height: i32,
+    pending_thumbs: Vec<(u64, PathBuf, PathBuf)>,
+    thumb_flush_scheduled: bool,
+    expected_thumbs: usize,
+    applied_thumbs: usize,
+    cleanup_source: Option<glib::SourceId>,
     close_on_select: bool,
     is_open: bool,
     on_open_changed: Rc<dyn Fn(bool)>,
@@ -91,7 +102,7 @@ impl WallpaperPicker {
         let card = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .width_request(CARD_WIDTH)
-            .css_classes(["dropdown-card", "picker-card", "wallpaper-picker"])
+            .css_classes(["dropdown-card", "picker-card", "wallpaper-picker", "anim-managed"])
             .build();
 
         let header = gtk4::Box::builder()
@@ -138,12 +149,15 @@ impl WallpaperPicker {
             .css_classes(["picker-folders"])
             .build();
 
+        let folder_indicator = SlidingIndicator::new();
+        folder_indicator.set_child(Some(&folder_box));
+
         let folder_scroll = gtk4::ScrolledWindow::builder()
             .hscrollbar_policy(gtk4::PolicyType::Automatic)
             .vscrollbar_policy(gtk4::PolicyType::Never)
             .propagate_natural_height(true)
             .css_classes(["picker-folders-scroll"])
-            .child(&folder_box)
+            .child(&folder_indicator)
             .build();
 
         let page_a = GridPage::new();
@@ -190,24 +204,18 @@ impl WallpaperPicker {
         card.append(&folder_scroll);
         card.append(&stack);
 
-        let revealer = gtk4::Revealer::builder()
-            .transition_type(gtk4::RevealerTransitionType::SlideDown)
-            .transition_duration(REVEAL_DURATION_MS)
-            .reveal_child(false)
-            .halign(gtk4::Align::Center)
-            .valign(gtk4::Align::Start)
-            .child(&card)
-            .build();
+        let anim_box = AnimBox::new();
+        anim_box.set_hexpand(true);
+        anim_box.set_halign(gtk4::Align::Center);
+        anim_box.set_valign(gtk4::Align::Start);
+        anim_box.set_child(Some(&card));
 
         let backdrop = gtk4::Box::builder()
             .hexpand(true)
             .vexpand(true)
             .css_classes(["picker-backdrop"])
             .build();
-        backdrop.append(&revealer);
-
-        // Center the revealer horizontally inside the full-screen transparent backdrop.
-        revealer.set_hexpand(true);
+        backdrop.append(&anim_box);
 
         let window = gtk4::ApplicationWindow::builder()
             .application(app)
@@ -230,10 +238,11 @@ impl WallpaperPicker {
         let selected_folder = initial_state.last_folder.clone();
         let inner = Rc::new(RefCell::new(PickerInner {
             window: window.clone(),
-            revealer: revealer.clone(),
+            anim_box: anim_box.clone(),
             card: card.clone(),
             meta_label,
             error_label,
+            folder_indicator,
             folder_box,
             folder_buttons: HashMap::new(),
             stack: stack.clone(),
@@ -245,12 +254,29 @@ impl WallpaperPicker {
             state: initial_state,
             selected_folder,
             active_gen: 0,
+            folders_gen: 0,
+            stack_fade_ms: STACK_FADE_MS,
+            thumb_height: DEFAULT_THUMB_HEIGHT,
+            pending_thumbs: Vec::new(),
+            thumb_flush_scheduled: false,
+            expected_thumbs: 0,
+            applied_thumbs: 0,
+            cleanup_source: None,
             close_on_select: false,
             is_open: false,
             on_open_changed: Rc::new(on_open_changed),
         }));
 
         let picker = Self { inner };
+
+        // Flush queued thumbnail decodes once the opening spring finishes so JPEG decode
+        // and GPU texture upload never stall the 144Hz open animation.
+        {
+            let p_open = picker.clone();
+            anim_box.set_on_opened(move || {
+                p_open.schedule_thumb_flush();
+            });
+        }
 
         // Free the previous folder's widgets and decoded textures right after crossfade completes.
         let inner_weak_stack = Rc::downgrade(&picker.inner);
@@ -266,9 +292,10 @@ impl WallpaperPicker {
             }
         });
 
-        // Release all tile widgets/textures and hide the overlay after exit animation completes.
+        // Hide the overlay immediately once the exit spring settles, and defer freeing tile
+        // widgets/textures for 3s so rapid spam toggling stays instant without re-decoding JPEGs.
         let inner_weak = Rc::downgrade(&picker.inner);
-        revealer.connect_child_revealed_notify(move |rev| {
+        anim_box.set_on_closed(move || {
             let Some(inner) = inner_weak.upgrade() else {
                 return;
             };
@@ -276,11 +303,31 @@ impl WallpaperPicker {
                 let Ok(mut guard) = inner.try_borrow_mut() else {
                     return;
                 };
-                if rev.is_child_revealed() || guard.is_open {
+                if guard.is_open {
                     return;
                 }
-                guard.pages[0].clear();
-                guard.pages[1].clear();
+                guard.pending_thumbs.clear();
+                if let Some(prev) = guard.cleanup_source.take() {
+                    prev.remove();
+                }
+                let weak_clear = Rc::downgrade(&inner);
+                let src = glib::timeout_add_seconds_local_once(DEFERRED_CLEAR_SECS, move || {
+                    if let Some(rc) = weak_clear.upgrade()
+                        && let Ok(mut g) = rc.try_borrow_mut()
+                    {
+                        g.cleanup_source = None;
+                        if !g.is_open {
+                            g.pages[0].clear();
+                            g.pages[1].clear();
+                            g.folder_buttons.clear();
+                            while let Some(ch) = g.folder_box.first_child() {
+                                g.folder_box.remove(&ch);
+                            }
+                            g.folder_indicator.reset();
+                        }
+                    }
+                });
+                guard.cleanup_source = Some(src);
                 guard.window.clone()
             };
             window.set_keyboard_mode(KeyboardMode::None);
@@ -324,22 +371,49 @@ impl WallpaperPicker {
     }
 
     pub fn apply_config(&self, config: &crate::config::Config) {
-        let (revealer, card, flows, scrolls) = {
+        let (anim_box, card, flows, scrolls, stack, folder_indicator, folder_box) = {
             let mut guard = self.inner.borrow_mut();
             guard.close_on_select = config.wallpaper.close_on_select;
             (
-                guard.revealer.clone(),
+                guard.anim_box.clone(),
                 guard.card.clone(),
                 [guard.pages[0].flow.clone(), guard.pages[1].flow.clone()],
                 [guard.scrolls[0].clone(), guard.scrolls[1].clone()],
+                guard.stack.clone(),
+                guard.folder_indicator.clone(),
+                guard.folder_box.clone(),
             )
         };
-        crate::ui::apply_overlay_layout(
-            &revealer,
+        let cols = config.wallpaper.columns.max(1) as i32;
+        // Derive 16:9 tile height from available inner card width so FlowBox never overflows
+        // `panel_width` (eliminates GtkBox/GtkStack minimum-width warning spam on every frame).
+        let inner_grid_w = (config.wallpaper.panel_width - 34 - 4 - (cols - 1) * 10).max(cols * 80);
+        let tile_inner_w = (inner_grid_w / cols - 14).max(64);
+        let thumb_height = ((tile_inner_w * 9) / 16).clamp(64, 220);
+
+        let fade_ms = config.animations.effective_reveal_ms().min(STACK_FADE_MS);
+        {
+            let mut guard = self.inner.borrow_mut();
+            guard.stack_fade_ms = fade_ms;
+            guard.thumb_height = thumb_height;
+            for page in &guard.pages {
+                for (pic, _, _) in page.tiles.values() {
+                    pic.set_size_request(-1, thumb_height);
+                }
+            }
+        }
+        stack.set_transition_duration(fade_ms);
+        let panel_anim = config.animations.resolve_panel(
+            "wallpaper",
+            config.bar.position == BarPosition::Bottom,
+            0.5,
+        );
+        crate::ui::apply_anim_overlay_layout(
+            &anim_box,
             &card,
             config.bar.position,
             config.wallpaper.panel_width,
-            config.animations.effective_reveal_ms(),
+            panel_anim,
         );
         for flow in flows {
             flow.set_min_children_per_line(config.wallpaper.columns);
@@ -348,83 +422,95 @@ impl WallpaperPicker {
         for scroll in scrolls {
             scroll.set_max_content_height(config.wallpaper.panel_max_height);
         }
+
+        let ind_enabled = config.animations.enabled
+            && !config.animations.reduce_motion
+            && config.animations.workspace_indicator.enabled;
+        let spring = config.animations.resolve_spring(
+            Some(&config.animations.workspace_indicator.spring),
+            SpringParams::snappy(),
+        );
+        folder_indicator.configure(
+            ind_enabled,
+            spring,
+            config.animations.workspace_indicator.stretch,
+            config.animations.speed_multiplier,
+            config.theme.pill_radius,
+        );
+        toggle_class(&folder_box, "has-sliding-indicator", ind_enabled);
     }
 
     pub fn open(&self, _bar_height: i32) {
-        let (window, revealer, card, cmd_tx, on_open_changed) = {
+        let (window, anim_box, cmd_tx, refresh_gen, on_open_changed) = {
             let mut inner = self.inner.borrow_mut();
             if inner.is_open {
                 return;
             }
             inner.is_open = true;
             inner.error_label.set_visible(false);
+            if let Some(src) = inner.cleanup_source.take() {
+                src.remove();
+            }
+            // Reuse warm tiles immediately if reopened within the deferred cleanup window
+            // and all thumbnails in the active folder have already been applied.
+            let has_warm_grid = !inner.folder_buttons.is_empty()
+                && !inner.pages[inner.active_page].tiles.is_empty()
+                && inner.applied_thumbs >= inner.expected_thumbs;
+            let refresh_gen = if has_warm_grid {
+                None
+            } else {
+                let gen_id = inner.worker.current_gen.fetch_add(1, Ordering::Relaxed) + 1;
+                inner.folders_gen = gen_id;
+                inner.active_gen = gen_id;
+                Some(gen_id)
+            };
             (
                 inner.window.clone(),
-                inner.revealer.clone(),
-                inner.card.clone(),
+                inner.anim_box.clone(),
                 inner.worker.cmd_tx.clone(),
+                refresh_gen,
                 std::rc::Rc::clone(&inner.on_open_changed),
             )
         };
 
         // Exclusive zone = 0 already positions this overlay flush beneath the top bar.
-        revealer.set_margin_top(0);
+        anim_box.set_margin_top(0);
         window.set_keyboard_mode(KeyboardMode::OnDemand);
         window.set_visible(true);
         on_open_changed(true);
-        let _ = cmd_tx.send_blocking(PickerCommand::RefreshFolders);
-
-        // Start reveal on the next idle frame so Wayland/GTK always plays the transition from frame 0.
-        let inner_weak = Rc::downgrade(&self.inner);
-        glib::idle_add_local_once(move || {
-            let Some(inner) = inner_weak.upgrade() else {
-                return;
-            };
-            if inner.borrow().is_open {
-                card.add_css_class("open");
-                revealer.set_reveal_child(true);
-            }
-        });
+        if let Some(generation) = refresh_gen {
+            let _ = cmd_tx.send_blocking(PickerCommand::RefreshFolders { generation });
+        }
+        anim_box.open();
     }
 
     pub fn close(&self) {
-        let (window, revealer, card, on_open_changed, was_revealed) = {
+        let (window, anim_box, on_open_changed) = {
             let mut inner = self.inner.borrow_mut();
             if !inner.is_open {
                 return;
             }
             inner.is_open = false;
             inner.worker.current_gen.fetch_add(1, Ordering::Relaxed);
-            let was_revealed = inner.revealer.is_child_revealed();
-            if !was_revealed {
-                inner.pages[0].clear();
-                inner.pages[1].clear();
-            }
             (
                 inner.window.clone(),
-                inner.revealer.clone(),
-                inner.card.clone(),
+                inner.anim_box.clone(),
                 std::rc::Rc::clone(&inner.on_open_changed),
-                was_revealed,
             )
         };
 
-        // Invoke callbacks and GTK state changes only after releasing the RefCell borrow.
+        window.set_keyboard_mode(KeyboardMode::None);
         on_open_changed(false);
-        card.remove_css_class("open");
-        revealer.set_reveal_child(false);
-        if !was_revealed {
-            window.set_keyboard_mode(KeyboardMode::None);
-            window.set_visible(false);
-        }
+        anim_box.close();
     }
 
     pub fn handle_event(&self, event: PickerEvent) {
         match event {
             PickerEvent::FoldersLoaded {
+                generation,
                 pictures_dir,
                 folders,
-            } => self.on_folders_loaded(pictures_dir, folders),
+            } => self.on_folders_loaded(generation, pictures_dir, folders),
             PickerEvent::FolderImagesLoaded {
                 generation,
                 folder,
@@ -441,33 +527,51 @@ impl WallpaperPicker {
     }
 
     fn select_folder(&self, folder: PathBuf) {
-        let mut inner = self.inner.borrow_mut();
-        for (path, btn) in &inner.folder_buttons {
-            toggle_class(btn, "selected", path == &folder);
-        }
+        let (indicator, target_btn) = {
+            let mut inner = self.inner.borrow_mut();
+            let mut chosen: Option<gtk4::Button> = None;
+            for (path, btn) in &inner.folder_buttons {
+                let is_sel = path == &folder;
+                toggle_class(btn, "selected", is_sel);
+                if is_sel {
+                    chosen = Some(btn.clone());
+                }
+            }
 
-        inner.selected_folder = Some(folder.clone());
-        inner.state.last_folder = Some(folder.clone());
-        if let Err(err) = inner.state.save() {
-            eprintln!("ashell: gagal menyimpan state wallpaper: {err}");
-        }
+            inner.selected_folder = Some(folder.clone());
+            inner.state.last_folder = Some(folder.clone());
+            if let Err(err) = inner.state.save() {
+                eprintln!("ashell: gagal menyimpan state wallpaper: {err}");
+            }
 
-        let next_gen = inner.worker.current_gen.fetch_add(1, Ordering::Relaxed) + 1;
-        inner.active_gen = next_gen;
-        let _ = inner.worker.cmd_tx.send_blocking(PickerCommand::LoadFolder {
-            generation: next_gen,
-            folder,
-        });
+            let next_gen = inner.worker.current_gen.fetch_add(1, Ordering::Relaxed) + 1;
+            inner.active_gen = next_gen;
+            let _ = inner.worker.cmd_tx.send_blocking(PickerCommand::LoadFolder {
+                generation: next_gen,
+                folder,
+            });
+            (inner.folder_indicator.clone(), chosen)
+        };
+        indicator.set_target(target_btn.as_ref(), false);
     }
 
-    fn on_folders_loaded(&self, pictures_dir: Option<PathBuf>, folders: Vec<WallpaperFolder>) {
+    fn on_folders_loaded(
+        &self,
+        generation: u64,
+        pictures_dir: Option<PathBuf>,
+        folders: Vec<WallpaperFolder>,
+    ) {
         let folder_to_load: Option<PathBuf>;
-        {
+        let (indicator, selected_btn) = {
             let mut inner = self.inner.borrow_mut();
+            if !inner.is_open || generation != inner.folders_gen {
+                return;
+            }
             while let Some(child) = inner.folder_box.first_child() {
                 inner.folder_box.remove(&child);
             }
             inner.folder_buttons.clear();
+            inner.folder_indicator.reset();
 
             if folders.is_empty() {
                 let message = match pictures_dir {
@@ -487,6 +591,7 @@ impl WallpaperPicker {
                 .cloned()
                 .unwrap_or_else(|| folders[0].path.clone());
 
+            let mut target_btn = None;
             for folder in &folders {
                 let chip_content = gtk4::Box::builder()
                     .orientation(gtk4::Orientation::Horizontal)
@@ -512,6 +617,7 @@ impl WallpaperPicker {
 
                 if folder.path == target {
                     button.add_css_class("selected");
+                    target_btn = Some(button.clone());
                 }
 
                 let picker_clone = self.clone();
@@ -526,7 +632,9 @@ impl WallpaperPicker {
 
             inner.selected_folder = Some(target.clone());
             folder_to_load = Some(target);
-        }
+            (inner.folder_indicator.clone(), target_btn)
+        };
+        indicator.set_target(selected_btn.as_ref(), true);
 
         if let Some(folder) = folder_to_load {
             let mut inner = self.inner.borrow_mut();
@@ -569,16 +677,26 @@ impl WallpaperPicker {
             .set_text(&format!("{folder_name} · {} gambar", entries.len()));
 
         let next_page = 1 - inner.active_page;
+        let had_visible_grid = !inner.pages[inner.active_page].tiles.is_empty();
         let current_wallpaper = inner.state.current_wallpaper.clone();
         let cmd_tx = inner.worker.cmd_tx.clone();
         let error_label = inner.error_label.clone();
+        let thumb_height = inner.thumb_height;
 
+        inner.pending_thumbs.clear();
+        inner.expected_thumbs = entries.len();
+        inner.applied_thumbs = 0;
         inner.pages[next_page].clear();
 
         for entry in entries {
             let is_active = current_wallpaper.as_deref() == Some(entry.path.as_path());
-            let (button, picture, active_badge) =
-                build_tile(&entry, is_active, cmd_tx.clone(), error_label.clone());
+            let (button, picture, active_badge) = build_tile(
+                &entry,
+                is_active,
+                thumb_height,
+                cmd_tx.clone(),
+                error_label.clone(),
+            );
             inner.pages[next_page].flow.insert(&button, -1);
             inner.pages[next_page]
                 .tiles
@@ -586,18 +704,74 @@ impl WallpaperPicker {
         }
 
         inner.active_page = next_page;
+        // Skip Stack crossfade on initial open so GPU never double-blends Stack + AnimBox.
+        if had_visible_grid && !inner.anim_box.is_animating() {
+            inner.stack.set_transition_duration(inner.stack_fade_ms);
+        } else {
+            inner.stack.set_transition_duration(0);
+        }
         let page_name = if next_page == 0 { "grid-0" } else { "grid-1" };
         inner.stack.set_visible_child_name(page_name);
+        if inner.stack.transition_duration() == 0 {
+            inner.pages[1 - next_page].clear();
+        }
     }
 
     fn on_thumbnail_ready(&self, generation: u64, path: PathBuf, thumb_path: PathBuf) {
-        let inner = self.inner.borrow();
-        if generation != inner.active_gen {
-            return;
+        let should_flush = {
+            let mut inner = self.inner.borrow_mut();
+            if !inner.is_open || generation != inner.active_gen {
+                return;
+            }
+            inner.pending_thumbs.push((generation, path, thumb_path));
+            !inner.anim_box.is_animating() && !inner.thumb_flush_scheduled
+        };
+        if should_flush {
+            self.schedule_thumb_flush();
         }
-        if let Some((picture, _, _)) = inner.pages[inner.active_page].tiles.get(&path) {
-            picture.set_filename(Some(&thumb_path));
+    }
+
+    fn schedule_thumb_flush(&self) {
+        {
+            let mut inner = self.inner.borrow_mut();
+            if inner.thumb_flush_scheduled || inner.pending_thumbs.is_empty() || !inner.is_open {
+                return;
+            }
+            inner.thumb_flush_scheduled = true;
         }
+
+        let picker = self.clone();
+        glib::idle_add_local_once(move || {
+            let (batch, still_pending) = {
+                let mut inner = picker.inner.borrow_mut();
+                inner.thumb_flush_scheduled = false;
+                if !inner.is_open || inner.anim_box.is_animating() {
+                    return;
+                }
+                let take = inner.pending_thumbs.len().min(THUMB_FLUSH_BATCH);
+                let batch: Vec<_> = inner.pending_thumbs.drain(..take).collect();
+                (batch, !inner.pending_thumbs.is_empty())
+            };
+
+            {
+                let mut inner = picker.inner.borrow_mut();
+                let active_gen = inner.active_gen;
+                let active_page = inner.active_page;
+                for (generation, path, thumb_path) in batch {
+                    if generation != active_gen {
+                        continue;
+                    }
+                    if let Some((picture, _, _)) = inner.pages[active_page].tiles.get(&path) {
+                        picture.set_filename(Some(&thumb_path));
+                        inner.applied_thumbs = inner.applied_thumbs.saturating_add(1);
+                    }
+                }
+            }
+
+            if still_pending {
+                picker.schedule_thumb_flush();
+            }
+        });
     }
 
     fn on_wallpaper_applied(&self, path: PathBuf) {
@@ -632,6 +806,7 @@ impl WallpaperPicker {
 fn build_tile(
     entry: &WallpaperEntry,
     is_active: bool,
+    thumb_height: i32,
     cmd_tx: async_channel::Sender<PickerCommand>,
     error_label: gtk4::Label,
 ) -> (gtk4::Button, gtk4::Picture, gtk4::Label) {
@@ -645,8 +820,7 @@ fn build_tile(
         .content_fit(gtk4::ContentFit::Cover)
         .can_shrink(true)
         .hexpand(true)
-        .width_request(THUMB_WIDTH)
-        .height_request(THUMB_HEIGHT)
+        .height_request(thumb_height)
         .css_classes(["wallpaper-thumb"])
         .build();
     thumb_wrap.append(&picture);
@@ -667,6 +841,7 @@ fn build_tile(
     let name_label = gtk4::Label::builder()
         .label(&entry.name)
         .single_line_mode(true)
+        .width_chars(0)
         .ellipsize(EllipsizeMode::End)
         .halign(gtk4::Align::Start)
         .css_classes(["wallpaper-name"])

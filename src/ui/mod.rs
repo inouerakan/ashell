@@ -373,7 +373,7 @@ impl StatusBar {
         }
 
         let custom_modules = CustomModulesHost::new();
-        let workspaces = WorkspacesWidget::new(config.workspaces.clone());
+        let workspaces = WorkspacesWidget::new(config);
         let window_title = WindowTitleWidget::new();
         let clock = ClockWidget::new(config.clock.clone());
 
@@ -508,7 +508,7 @@ impl StatusBar {
 
         self.clock.update_config(config.clock.clone());
         self.workspaces
-            .set_config(config.workspaces.clone(), &self.state.workspaces);
+            .set_config(config, &self.state.workspaces);
         self.custom_modules.apply(&config.custom_modules);
     }
 
@@ -518,6 +518,10 @@ impl StatusBar {
 
     pub fn widget(&self) -> &gtk4::CenterBox {
         &self.root
+    }
+
+    pub fn set_clock_listener(&self, cb: impl Fn(&clock::ClockSnapshot) + 'static) {
+        self.clock.set_on_tick(cb);
     }
 
     pub fn set_wallpaper_open(&self, open: bool) {
@@ -854,24 +858,25 @@ pub(crate) fn set_fixed_scroll_height(scroll: &gtk4::ScrolledWindow, height: i32
     scroll.set_min_content_height(height);
 }
 
-pub(crate) fn apply_overlay_layout(
-    revealer: &gtk4::Revealer,
+pub(crate) fn apply_anim_overlay_layout(
+    anim_box: &crate::anim::AnimBox,
     card: &gtk4::Box,
     position: BarPosition,
     width: i32,
-    reveal_ms: u32,
+    panel_anim: crate::anim::ResolvedPanelAnim,
 ) {
+    // `.dropdown-card` has 12px left + 12px right CSS margin inside `anim_box`, so locking
+    // `anim_box` to `width + 24` keeps the card at exact `config.<panel>.panel_width` px.
     card.set_width_request(width);
-    revealer.set_transition_duration(reveal_ms);
+    anim_box.set_fixed_width(Some(width + 24));
     if position == BarPosition::Bottom {
-        revealer.set_valign(gtk4::Align::End);
-        revealer.set_transition_type(gtk4::RevealerTransitionType::SlideUp);
+        anim_box.set_valign(gtk4::Align::End);
         card.add_css_class("bottom");
     } else {
-        revealer.set_valign(gtk4::Align::Start);
-        revealer.set_transition_type(gtk4::RevealerTransitionType::SlideDown);
+        anim_box.set_valign(gtk4::Align::Start);
         card.remove_css_class("bottom");
     }
+    anim_box.set_panel_anim(panel_anim);
 }
 
 fn toggle_active(widget: &impl IsA<gtk4::Widget>, active: bool) {

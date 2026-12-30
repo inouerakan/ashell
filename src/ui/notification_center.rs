@@ -8,16 +8,16 @@ use gtk4::graphene;
 use gtk4::prelude::*;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
-use crate::config::Config;
+use crate::anim::AnimBox;
+use crate::config::{BarPosition, Config};
 use crate::notifications::{Notification, NotificationDaemon};
 
-const REVEAL_DURATION_MS: u32 = 220;
 const CARD_WIDTH: i32 = 380;
 const LIST_HEIGHT: i32 = 340;
 
 struct NotifCenterInner {
     window: gtk4::ApplicationWindow,
-    revealer: gtk4::Revealer,
+    anim_box: AnimBox,
     card: gtk4::Box,
     meta_label: gtk4::Label,
     dnd_btn: gtk4::Button,
@@ -43,7 +43,7 @@ impl NotificationCenterPanel {
         let card = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .width_request(CARD_WIDTH)
-            .css_classes(["dropdown-card", "notif-panel"])
+            .css_classes(["dropdown-card", "notif-panel", "anim-managed"])
             .build();
 
         let header = gtk4::Box::builder()
@@ -123,23 +123,19 @@ impl NotificationCenterPanel {
             .build();
         card.append(&scroll);
 
-        let revealer = gtk4::Revealer::builder()
-            .transition_type(gtk4::RevealerTransitionType::SlideDown)
-            .transition_duration(REVEAL_DURATION_MS)
-            .reveal_child(false)
-            .hexpand(true)
-            .halign(gtk4::Align::End)
-            .valign(gtk4::Align::Start)
-            .margin_end(10)
-            .child(&card)
-            .build();
+        let anim_box = AnimBox::new();
+        anim_box.set_hexpand(true);
+        anim_box.set_halign(gtk4::Align::End);
+        anim_box.set_valign(gtk4::Align::Start);
+        anim_box.set_margin_end(10);
+        anim_box.set_child(Some(&card));
 
         let backdrop = gtk4::Box::builder()
             .hexpand(true)
             .vexpand(true)
             .css_classes(["picker-backdrop"])
             .build();
-        backdrop.append(&revealer);
+        backdrop.append(&anim_box);
 
         let window = gtk4::ApplicationWindow::builder()
             .application(app)
@@ -161,7 +157,7 @@ impl NotificationCenterPanel {
 
         let inner = Rc::new(RefCell::new(NotifCenterInner {
             window: window.clone(),
-            revealer: revealer.clone(),
+            anim_box: anim_box.clone(),
             card: card.clone(),
             meta_label,
             dnd_btn: dnd_btn.clone(),
@@ -189,7 +185,7 @@ impl NotificationCenterPanel {
         }
 
         let inner_weak = Rc::downgrade(&panel.inner);
-        revealer.connect_child_revealed_notify(move |rev| {
+        anim_box.set_on_closed(move || {
             let Some(rc) = inner_weak.upgrade() else {
                 return;
             };
@@ -197,7 +193,7 @@ impl NotificationCenterPanel {
                 let Ok(guard) = rc.try_borrow() else {
                     return;
                 };
-                if rev.is_child_revealed() || guard.is_open {
+                if guard.is_open {
                     return;
                 }
                 (guard.window.clone(), guard.list_box.clone())
@@ -240,26 +236,31 @@ impl NotificationCenterPanel {
     }
 
     pub fn apply_config(&self, config: &Config) {
-        let (revealer, card, list_scroll) = {
+        let (anim_box, card, list_scroll) = {
             let guard = self.inner.borrow();
             (
-                guard.revealer.clone(),
+                guard.anim_box.clone(),
                 guard.card.clone(),
                 guard.list_scroll.clone(),
             )
         };
-        crate::ui::apply_overlay_layout(
-            &revealer,
+        let panel_anim = config.animations.resolve_panel(
+            "notifications",
+            config.bar.position == BarPosition::Bottom,
+            0.82,
+        );
+        crate::ui::apply_anim_overlay_layout(
+            &anim_box,
             &card,
             config.bar.position,
             config.notifications.panel_width,
-            config.animations.effective_reveal_ms(),
+            panel_anim,
         );
         crate::ui::set_fixed_scroll_height(&list_scroll, config.notifications.list_height);
     }
 
     pub fn open(&self, _bar_height: i32) {
-        let (window, revealer, card, daemon, on_open_changed) = {
+        let (window, anim_box, daemon, on_open_changed) = {
             let mut inner = self.inner.borrow_mut();
             if inner.is_open {
                 return;
@@ -267,8 +268,7 @@ impl NotificationCenterPanel {
             inner.is_open = true;
             (
                 inner.window.clone(),
-                inner.revealer.clone(),
-                inner.card.clone(),
+                inner.anim_box.clone(),
                 inner.daemon.clone(),
                 Rc::clone(&inner.on_open_changed),
             )
@@ -277,49 +277,30 @@ impl NotificationCenterPanel {
         daemon.mark_all_read();
         self.refresh();
 
-        revealer.set_margin_top(0);
+        anim_box.set_margin_top(0);
         window.set_keyboard_mode(KeyboardMode::OnDemand);
         window.set_visible(true);
         on_open_changed(true);
-
-        let inner_weak = Rc::downgrade(&self.inner);
-        glib::idle_add_local_once(move || {
-            let Some(rc) = inner_weak.upgrade() else {
-                return;
-            };
-            if rc.borrow().is_open {
-                card.add_css_class("open");
-                revealer.set_reveal_child(true);
-            }
-        });
+        anim_box.open();
     }
 
     pub fn close(&self) {
-        let (window, revealer, card, list_box, on_open_changed, was_revealed) = {
+        let (window, anim_box, on_open_changed) = {
             let mut inner = self.inner.borrow_mut();
             if !inner.is_open {
                 return;
             }
             inner.is_open = false;
-            let was_rev = inner.revealer.is_child_revealed();
             (
                 inner.window.clone(),
-                inner.revealer.clone(),
-                inner.card.clone(),
-                inner.list_box.clone(),
+                inner.anim_box.clone(),
                 Rc::clone(&inner.on_open_changed),
-                was_rev,
             )
         };
 
+        window.set_keyboard_mode(KeyboardMode::None);
         on_open_changed(false);
-        card.remove_css_class("open");
-        revealer.set_reveal_child(false);
-        if !was_revealed {
-            clear_box(&list_box);
-            window.set_keyboard_mode(KeyboardMode::None);
-            window.set_visible(false);
-        }
+        anim_box.close();
     }
 
     pub fn refresh_if_open(&self) {
@@ -434,6 +415,7 @@ fn build_history_row(notif: &Notification, now: u64, daemon: NotificationDaemon)
             .label(&notif.summary)
             .halign(gtk4::Align::Start)
             .xalign(0.0)
+            .width_chars(0)
             .wrap(true)
             .lines(2)
             .ellipsize(gtk4::pango::EllipsizeMode::End)
@@ -447,6 +429,7 @@ fn build_history_row(notif: &Notification, now: u64, daemon: NotificationDaemon)
             .label(&notif.body)
             .halign(gtk4::Align::Start)
             .xalign(0.0)
+            .width_chars(0)
             .wrap(true)
             .lines(3)
             .ellipsize(gtk4::pango::EllipsizeMode::End)

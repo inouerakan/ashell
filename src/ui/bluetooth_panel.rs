@@ -7,16 +7,17 @@ use gtk4::graphene;
 use gtk4::prelude::*;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
+use crate::anim::AnimBox;
 use crate::bluetooth::{BluetoothController, BluetoothDevice, BluetoothState};
-use crate::config::Config;
+use crate::config::{BarPosition, Config};
 
-const REVEAL_DURATION_MS: u32 = 220;
 const CARD_WIDTH: i32 = 360;
 const LIST_HEIGHT: i32 = 256;
+const DEFERRED_CLEAR_SECS: u32 = 3;
 
 struct BluetoothPanelInner {
     window: gtk4::ApplicationWindow,
-    revealer: gtk4::Revealer,
+    anim_box: AnimBox,
     card: gtk4::Box,
     meta_label: gtk4::Label,
     toggle_btn: gtk4::Button,
@@ -31,6 +32,7 @@ struct BluetoothPanelInner {
     state: BluetoothState,
     rendered_state: Option<BluetoothState>,
     auto_discover_on_open: bool,
+    cleanup_source: Option<glib::SourceId>,
     is_open: bool,
     on_open_changed: Rc<dyn Fn(bool)>,
 }
@@ -51,7 +53,7 @@ impl BluetoothPanel {
         let card = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .width_request(CARD_WIDTH)
-            .css_classes(["dropdown-card", "bluetooth-panel"])
+            .css_classes(["dropdown-card", "bluetooth-panel", "anim-managed"])
             .build();
 
         // Header
@@ -201,23 +203,19 @@ impl BluetoothPanel {
             .build();
         card.append(&scroll);
 
-        let revealer = gtk4::Revealer::builder()
-            .transition_type(gtk4::RevealerTransitionType::SlideDown)
-            .transition_duration(REVEAL_DURATION_MS)
-            .reveal_child(false)
-            .hexpand(true)
-            .halign(gtk4::Align::End)
-            .valign(gtk4::Align::Start)
-            .margin_end(10)
-            .child(&card)
-            .build();
+        let anim_box = AnimBox::new();
+        anim_box.set_hexpand(true);
+        anim_box.set_halign(gtk4::Align::End);
+        anim_box.set_valign(gtk4::Align::Start);
+        anim_box.set_margin_end(10);
+        anim_box.set_child(Some(&card));
 
         let backdrop = gtk4::Box::builder()
             .hexpand(true)
             .vexpand(true)
             .css_classes(["picker-backdrop"])
             .build();
-        backdrop.append(&revealer);
+        backdrop.append(&anim_box);
 
         let window = gtk4::ApplicationWindow::builder()
             .application(app)
@@ -240,7 +238,7 @@ impl BluetoothPanel {
         let initial_state = controller.state();
         let inner = Rc::new(RefCell::new(BluetoothPanelInner {
             window: window.clone(),
-            revealer: revealer.clone(),
+            anim_box: anim_box.clone(),
             card: card.clone(),
             meta_label,
             toggle_btn: toggle_btn.clone(),
@@ -255,6 +253,7 @@ impl BluetoothPanel {
             state: initial_state,
             rendered_state: None,
             auto_discover_on_open: true,
+            cleanup_source: None,
             is_open: false,
             on_open_changed: Rc::new(on_open_changed),
         }));
@@ -301,21 +300,40 @@ impl BluetoothPanel {
         }
 
         let inner_weak = Rc::downgrade(&panel.inner);
-        revealer.connect_child_revealed_notify(move |rev| {
+        anim_box.set_on_closed(move || {
             let Some(rc) = inner_weak.upgrade() else {
                 return;
             };
-            let (win, list_box) = {
+            let win = {
                 let Ok(mut guard) = rc.try_borrow_mut() else {
                     return;
                 };
-                if rev.is_child_revealed() || guard.is_open {
+                if guard.is_open {
                     return;
                 }
-                guard.rendered_state = None;
-                (guard.window.clone(), guard.list_box.clone())
+                if let Some(prev) = guard.cleanup_source.take() {
+                    prev.remove();
+                }
+                let weak_clear = Rc::downgrade(&rc);
+                let src = glib::timeout_add_seconds_local_once(DEFERRED_CLEAR_SECS, move || {
+                    if let Some(inner_rc) = weak_clear.upgrade() {
+                        let list_box = {
+                            let Ok(mut g) = inner_rc.try_borrow_mut() else {
+                                return;
+                            };
+                            g.cleanup_source = None;
+                            if g.is_open {
+                                return;
+                            }
+                            g.rendered_state = None;
+                            g.list_box.clone()
+                        };
+                        clear_box(&list_box);
+                    }
+                });
+                guard.cleanup_source = Some(src);
+                guard.window.clone()
             };
-            clear_box(&list_box);
             win.set_keyboard_mode(KeyboardMode::None);
             win.set_visible(false);
         });
@@ -353,36 +371,43 @@ impl BluetoothPanel {
     }
 
     pub fn apply_config(&self, config: &Config) {
-        let (revealer, card, list_scroll) = {
+        let (anim_box, card, list_scroll) = {
             let mut guard = self.inner.borrow_mut();
             guard.auto_discover_on_open = config.bluetooth.auto_discover_on_open;
             (
-                guard.revealer.clone(),
+                guard.anim_box.clone(),
                 guard.card.clone(),
                 guard.list_scroll.clone(),
             )
         };
-        crate::ui::apply_overlay_layout(
-            &revealer,
+        let panel_anim = config.animations.resolve_panel(
+            "bluetooth",
+            config.bar.position == BarPosition::Bottom,
+            0.85,
+        );
+        crate::ui::apply_anim_overlay_layout(
+            &anim_box,
             &card,
             config.bar.position,
             config.bluetooth.panel_width,
-            config.animations.effective_reveal_ms(),
+            panel_anim,
         );
         crate::ui::set_fixed_scroll_height(&list_scroll, config.bluetooth.list_height);
     }
 
     pub fn open(&self, _bar_height: i32) {
-        let (window, revealer, card, on_open_changed, ctrl, err_lbl, auto_disc) = {
+        let (window, anim_box, on_open_changed, ctrl, err_lbl, auto_disc) = {
             let mut inner = self.inner.borrow_mut();
             if inner.is_open {
                 return;
             }
             inner.is_open = true;
+            if let Some(src) = inner.cleanup_source.take() {
+                src.remove();
+            }
             (
                 inner.window.clone(),
-                inner.revealer.clone(),
-                inner.card.clone(),
+                inner.anim_box.clone(),
                 Rc::clone(&inner.on_open_changed),
                 inner.controller.clone(),
                 inner.error_label.clone(),
@@ -397,54 +422,32 @@ impl BluetoothPanel {
             ctrl.set_discovery(true);
         }
 
-        revealer.set_margin_top(0);
+        anim_box.set_margin_top(0);
         window.set_keyboard_mode(KeyboardMode::OnDemand);
         window.set_visible(true);
         on_open_changed(true);
-
-        let inner_weak = Rc::downgrade(&self.inner);
-        glib::idle_add_local_once(move || {
-            let Some(rc) = inner_weak.upgrade() else {
-                return;
-            };
-            if rc.borrow().is_open {
-                card.add_css_class("open");
-                revealer.set_reveal_child(true);
-            }
-        });
+        anim_box.open();
     }
 
     pub fn close(&self) {
-        let (window, revealer, card, on_open_changed, was_revealed, ctrl, list_box) = {
+        let (window, anim_box, on_open_changed, ctrl) = {
             let mut inner = self.inner.borrow_mut();
             if !inner.is_open {
                 return;
             }
             inner.is_open = false;
-            let was_rev = inner.revealer.is_child_revealed();
-            if !was_rev {
-                inner.rendered_state = None;
-            }
             (
                 inner.window.clone(),
-                inner.revealer.clone(),
-                inner.card.clone(),
+                inner.anim_box.clone(),
                 Rc::clone(&inner.on_open_changed),
-                was_rev,
                 inner.controller.clone(),
-                inner.list_box.clone(),
             )
         };
 
         ctrl.set_discovery(false);
+        window.set_keyboard_mode(KeyboardMode::None);
         on_open_changed(false);
-        card.remove_css_class("open");
-        revealer.set_reveal_child(false);
-        if !was_revealed {
-            clear_box(&list_box);
-            window.set_keyboard_mode(KeyboardMode::None);
-            window.set_visible(false);
-        }
+        anim_box.close();
     }
 
     pub fn update_state(&self, state: &BluetoothState) {
@@ -610,6 +613,7 @@ fn build_device_row(dev: &BluetoothDevice, ctrl: BluetoothController) -> gtk4::B
         .hexpand(true)
         .halign(gtk4::Align::Start)
         .xalign(0.0)
+        .width_chars(0)
         .ellipsize(gtk4::pango::EllipsizeMode::End)
         .css_classes(["wifi-row-ssid"])
         .build();

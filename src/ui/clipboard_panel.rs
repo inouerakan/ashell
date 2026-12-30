@@ -9,16 +9,18 @@ use gtk4::pango::EllipsizeMode;
 use gtk4::prelude::*;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
+use crate::anim::AnimBox;
 use crate::clipboard::{ClipboardCommand, ClipboardContent, ClipboardEntry, ClipboardEvent};
+use crate::config::BarPosition;
 
-const REVEAL_DURATION_MS: u32 = 220;
 const CARD_WIDTH: i32 = 380;
 const THUMB_WIDTH: i32 = 72;
 const THUMB_HEIGHT: i32 = 46;
+const DEFERRED_CLEAR_SECS: u32 = 3;
 
 struct ClipboardPanelInner {
     window: gtk4::ApplicationWindow,
-    revealer: gtk4::Revealer,
+    anim_box: AnimBox,
     card: gtk4::Box,
     meta_label: gtk4::Label,
     clear_btn: gtk4::Button,
@@ -32,6 +34,10 @@ struct ClipboardPanelInner {
     // so reopening Clipboard never re-decodes full PNG screenshots on the UI thread.
     thumb_cache: HashMap<u64, gdk::Texture>,
     cmd_tx: async_channel::Sender<ClipboardCommand>,
+    has_loaded: bool,
+    list_dirty: bool,
+    suppress_search: bool,
+    cleanup_source: Option<glib::SourceId>,
     close_on_select: bool,
     is_open: bool,
     on_open_changed: Rc<dyn Fn(bool)>,
@@ -51,7 +57,7 @@ impl ClipboardPanel {
         let card = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .width_request(CARD_WIDTH)
-            .css_classes(["dropdown-card", "clipboard-panel"])
+            .css_classes(["dropdown-card", "clipboard-panel", "anim-managed"])
             .build();
 
         let header = gtk4::Box::builder()
@@ -144,23 +150,19 @@ impl ClipboardPanel {
         card.append(&list_scroll);
         card.append(&empty_label);
 
-        let revealer = gtk4::Revealer::builder()
-            .transition_type(gtk4::RevealerTransitionType::SlideDown)
-            .transition_duration(REVEAL_DURATION_MS)
-            .reveal_child(false)
-            .hexpand(true)
-            .halign(gtk4::Align::End)
-            .valign(gtk4::Align::Start)
-            .margin_end(10)
-            .child(&card)
-            .build();
+        let anim_box = AnimBox::new();
+        anim_box.set_hexpand(true);
+        anim_box.set_halign(gtk4::Align::End);
+        anim_box.set_valign(gtk4::Align::Start);
+        anim_box.set_margin_end(10);
+        anim_box.set_child(Some(&card));
 
         let backdrop = gtk4::Box::builder()
             .hexpand(true)
             .vexpand(true)
             .css_classes(["picker-backdrop"])
             .build();
-        backdrop.append(&revealer);
+        backdrop.append(&anim_box);
 
         let window = gtk4::ApplicationWindow::builder()
             .application(app)
@@ -182,7 +184,7 @@ impl ClipboardPanel {
 
         let inner = Rc::new(RefCell::new(ClipboardPanelInner {
             window: window.clone(),
-            revealer: revealer.clone(),
+            anim_box: anim_box.clone(),
             card: card.clone(),
             meta_label,
             clear_btn: clear_btn.clone(),
@@ -194,6 +196,10 @@ impl ClipboardPanel {
             entries: Vec::new(),
             thumb_cache: HashMap::new(),
             cmd_tx,
+            has_loaded: false,
+            list_dirty: true,
+            suppress_search: false,
+            cleanup_source: None,
             close_on_select: true,
             is_open: false,
             on_open_changed: Rc::new(on_open_changed),
@@ -201,23 +207,48 @@ impl ClipboardPanel {
 
         let panel = Self { inner };
 
-        // Clear widgets and image textures once exit animation finishes.
+        // Hide immediately once exit spring settles; defer widget clearing for 3s so rapid
+        // spam toggling reuses the already-built list & GPU textures with zero stutter.
         let inner_weak = Rc::downgrade(&panel.inner);
-        revealer.connect_child_revealed_notify(move |rev| {
+        anim_box.set_on_closed(move || {
             let Some(inner) = inner_weak.upgrade() else {
                 return;
             };
-            let (window, search_entry) = {
-                let Ok(guard) = inner.try_borrow() else {
+            let window = {
+                let Ok(mut guard) = inner.try_borrow_mut() else {
                     return;
                 };
-                if rev.is_child_revealed() || guard.is_open {
+                if guard.is_open {
                     return;
                 }
-                clear_list_widgets(&guard.list_box);
-                (guard.window.clone(), guard.search_entry.clone())
+                if let Some(prev) = guard.cleanup_source.take() {
+                    prev.remove();
+                }
+                let weak_clear = Rc::downgrade(&inner);
+                let src = glib::timeout_add_seconds_local_once(DEFERRED_CLEAR_SECS, move || {
+                    if let Some(rc) = weak_clear.upgrade() {
+                        let search_to_clear = {
+                            let Ok(mut g) = rc.try_borrow_mut() else {
+                                return;
+                            };
+                            g.cleanup_source = None;
+                            if g.is_open {
+                                return;
+                            }
+                            clear_list_widgets(&g.list_box);
+                            g.list_dirty = true;
+                            g.suppress_search = true;
+                            g.search_entry.clone()
+                        };
+                        search_to_clear.set_text("");
+                        if let Ok(mut g) = rc.try_borrow_mut() {
+                            g.suppress_search = false;
+                        }
+                    }
+                });
+                guard.cleanup_source = Some(src);
+                guard.window.clone()
             };
-            search_entry.set_text("");
             window.set_keyboard_mode(KeyboardMode::None);
             window.set_visible(false);
         });
@@ -235,11 +266,11 @@ impl ClipboardPanel {
 
         let panel_for_search = panel.clone();
         search_entry.connect_search_changed(move |_| {
-            let is_open = panel_for_search
+            let should_render = panel_for_search
                 .inner
                 .try_borrow()
-                .is_ok_and(|g| g.is_open);
-            if is_open {
+                .is_ok_and(|g| g.is_open && !g.suppress_search);
+            if should_render {
                 panel_for_search.render_list();
             }
         });
@@ -280,96 +311,98 @@ impl ClipboardPanel {
     }
 
     pub fn apply_config(&self, config: &crate::config::Config) {
-        let (revealer, card, list_scroll) = {
+        let (anim_box, card, list_scroll) = {
             let mut guard = self.inner.borrow_mut();
             guard.close_on_select = config.clipboard.close_on_select;
             (
-                guard.revealer.clone(),
+                guard.anim_box.clone(),
                 guard.card.clone(),
                 guard.list_scroll.clone(),
             )
         };
-        crate::ui::apply_overlay_layout(
-            &revealer,
+        let panel_anim = config.animations.resolve_panel(
+            "clipboard",
+            config.bar.position == BarPosition::Bottom,
+            0.8,
+        );
+        crate::ui::apply_anim_overlay_layout(
+            &anim_box,
             &card,
             config.bar.position,
             config.clipboard.panel_width,
-            config.animations.effective_reveal_ms(),
+            panel_anim,
         );
         list_scroll.set_max_content_height(config.clipboard.list_height);
     }
 
     pub fn open(&self, _bar_height: i32) {
-        let (window, revealer, card, search_entry, cmd_tx, on_open_changed) = {
+        let (window, anim_box, search_entry, cmd_tx, needs_refresh, needs_render, on_open_changed) = {
             let mut inner = self.inner.borrow_mut();
             if inner.is_open {
                 return;
             }
             inner.is_open = true;
             inner.error_label.set_visible(false);
+            if let Some(src) = inner.cleanup_source.take() {
+                src.remove();
+            }
+            // Only ask the worker for a snapshot on the very first open; subsequent copies
+            // arrive automatically via the event-driven `wl-paste --watch` monitor.
+            let needs_refresh = !inner.has_loaded;
+            let needs_render = inner.list_dirty || inner.list_box.first_child().is_none();
             (
                 inner.window.clone(),
-                inner.revealer.clone(),
-                inner.card.clone(),
+                inner.anim_box.clone(),
                 inner.search_entry.clone(),
                 inner.cmd_tx.clone(),
+                needs_refresh,
+                needs_render,
                 Rc::clone(&inner.on_open_changed),
             )
         };
 
         // Exclusive zone = 0 already positions this overlay flush beneath the top bar.
-        revealer.set_margin_top(0);
+        anim_box.set_margin_top(0);
         window.set_keyboard_mode(KeyboardMode::OnDemand);
         window.set_visible(true);
         on_open_changed(true);
-        // Capture on-demand as a safety net alongside `wl-paste --watch`.
-        let _ = cmd_tx.send_blocking(ClipboardCommand::Capture);
-        let _ = cmd_tx.send_blocking(ClipboardCommand::Refresh);
+        if needs_refresh {
+            let _ = cmd_tx.send_blocking(ClipboardCommand::Refresh);
+        }
 
-        // Render cached entries immediately so reopening never flashes a blank list.
-        self.render_list();
+        if needs_render {
+            self.render_list();
+        }
+        anim_box.open();
 
         let inner_weak = Rc::downgrade(&self.inner);
         glib::idle_add_local_once(move || {
             let Some(inner) = inner_weak.upgrade() else {
                 return;
             };
-            if inner.borrow().is_open {
-                card.add_css_class("open");
-                revealer.set_reveal_child(true);
+            if inner.try_borrow().is_ok_and(|g| g.is_open) {
                 search_entry.grab_focus();
             }
         });
     }
 
     pub fn close(&self) {
-        let (window, revealer, card, search_entry, list_box, on_open_changed, was_revealed) = {
+        let (window, anim_box, on_open_changed) = {
             let mut inner = self.inner.borrow_mut();
             if !inner.is_open {
                 return;
             }
             inner.is_open = false;
-            let was_revealed = inner.revealer.is_child_revealed();
             (
                 inner.window.clone(),
-                inner.revealer.clone(),
-                inner.card.clone(),
-                inner.search_entry.clone(),
-                inner.list_box.clone(),
+                inner.anim_box.clone(),
                 Rc::clone(&inner.on_open_changed),
-                was_revealed,
             )
         };
 
+        window.set_keyboard_mode(KeyboardMode::None);
         on_open_changed(false);
-        card.remove_css_class("open");
-        revealer.set_reveal_child(false);
-        if !was_revealed {
-            clear_list_widgets(&list_box);
-            search_entry.set_text("");
-            window.set_keyboard_mode(KeyboardMode::None);
-            window.set_visible(false);
-        }
+        anim_box.close();
     }
 
     pub fn handle_event(&self, event: ClipboardEvent) {
@@ -377,14 +410,16 @@ impl ClipboardPanel {
             ClipboardEvent::HistoryUpdated(entries) => {
                 let should_render = {
                     let mut inner = self.inner.borrow_mut();
+                    inner.has_loaded = true;
                     let changed = inner.entries != entries;
                     if changed {
                         inner
                             .thumb_cache
                             .retain(|id, _| entries.iter().any(|e| e.id == *id));
                         inner.entries = entries;
+                        inner.list_dirty = true;
                     }
-                    inner.is_open && (changed || inner.list_box.first_child().is_none())
+                    inner.is_open && (changed || inner.list_dirty || inner.list_box.first_child().is_none())
                 };
                 if should_render {
                     self.render_list();
@@ -419,6 +454,7 @@ impl ClipboardPanel {
 
     fn render_list(&self) {
         let mut inner = self.inner.borrow_mut();
+        inner.list_dirty = false;
         clear_list_widgets(&inner.list_box);
 
         let total = inner.entries.len();
@@ -540,9 +576,9 @@ fn build_entry_row(
                 .label(&preview)
                 .halign(gtk4::Align::Start)
                 .xalign(0.0)
+                .width_chars(0)
                 .ellipsize(EllipsizeMode::End)
                 .single_line_mode(true)
-                .max_width_chars(34)
                 .css_classes(["clipboard-preview"])
                 .build();
 

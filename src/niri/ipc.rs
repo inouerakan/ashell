@@ -178,6 +178,17 @@ pub fn focus_workspace(workspace_id: u64) {
     send_action(payload, "FocusWorkspace");
 }
 
+pub fn focus_workspace_up() {
+    send_action(json!({ "Action": { "FocusWorkspaceUp": {} } }), "FocusWorkspaceUp");
+}
+
+pub fn focus_workspace_down() {
+    send_action(
+        json!({ "Action": { "FocusWorkspaceDown": {} } }),
+        "FocusWorkspaceDown",
+    );
+}
+
 /// Triggers Niri's native screenshot actions (copies to clipboard and saves per `screenshot-path`).
 pub fn take_screenshot(mode: ScreenshotMode) {
     let (payload, label) = match mode {

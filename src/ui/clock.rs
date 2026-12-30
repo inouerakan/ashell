@@ -6,9 +6,21 @@ use gtk4::prelude::*;
 
 use crate::config::ClockConfig;
 
+#[derive(Debug, Clone)]
+pub struct ClockSnapshot {
+    pub time: String,
+    pub date: String,
+    pub seconds: i64,
+    pub iso: String,
+}
+
+type ClockTickCb = Rc<dyn Fn(&ClockSnapshot)>;
+
 struct ClockState {
     config: ClockConfig,
     timer_id: Option<glib::SourceId>,
+    on_tick: Option<ClockTickCb>,
+    last_snapshot: Option<ClockSnapshot>,
 }
 
 pub struct ClockWidget {
@@ -39,6 +51,8 @@ impl ClockWidget {
         let state = Rc::new(RefCell::new(ClockState {
             config,
             timer_id: None,
+            on_tick: None,
+            last_snapshot: None,
         }));
 
         schedule_tick(
@@ -58,6 +72,20 @@ impl ClockWidget {
 
     pub fn widget(&self) -> &gtk4::Box {
         &self.container
+    }
+
+    /// Registers a listener invoked on every aligned clock tick (and immediately with the
+    /// latest snapshot) without adding a duplicate timer.
+    pub fn set_on_tick(&self, cb: impl Fn(&ClockSnapshot) + 'static) {
+        let cb: ClockTickCb = Rc::new(cb);
+        let latest = {
+            let mut guard = self.state.borrow_mut();
+            guard.on_tick = Some(Rc::clone(&cb));
+            guard.last_snapshot.clone()
+        };
+        if let Some(snap) = latest {
+            cb(&snap);
+        }
     }
 
     pub fn update_config(&self, config: ClockConfig) {
@@ -99,11 +127,35 @@ fn schedule_tick(
 
     let show_date_label = show_date && !date_fmt.trim().is_empty();
     date_label.set_visible(show_date_label);
-    if show_date_label && let Ok(date) = now.format(&date_fmt) {
-        date_label.set_text(&date);
+    let date_text = if !date_fmt.trim().is_empty() {
+        now.format(&date_fmt).map(|s| s.to_string()).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    if show_date_label {
+        date_label.set_text(&date_text);
     }
-    if let Ok(time) = now.format(&time_fmt) {
-        time_label.set_text(&time);
+    let time_text = now.format(&time_fmt).map(|s| s.to_string()).unwrap_or_default();
+    if !time_text.is_empty() {
+        time_label.set_text(&time_text);
+    }
+
+    let snapshot = ClockSnapshot {
+        time: time_text,
+        date: date_text,
+        seconds: i64::from(now.second().clamp(0, 59)),
+        iso: now
+            .format("%Y-%m-%dT%H:%M:%S")
+            .map(|s| s.to_string())
+            .unwrap_or_default(),
+    };
+    let on_tick = {
+        let mut guard = state.borrow_mut();
+        guard.last_snapshot = Some(snapshot.clone());
+        guard.on_tick.clone()
+    };
+    if let Some(cb) = on_tick {
+        cb(&snapshot);
     }
 
     let delay_secs = if needs_seconds {

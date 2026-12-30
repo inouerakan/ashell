@@ -16,6 +16,7 @@ pub struct MediaState {
     pub player_name: String,
     pub title: String,
     pub artist: String,
+    pub art_url: String,
     pub playing: bool,
 }
 
@@ -269,6 +270,7 @@ fn parse_mpris_properties(bus_name: &str, dict: &glib::Variant) -> MediaState {
     let mut playing = false;
     let mut title = String::new();
     let mut artist = String::new();
+    let mut art_url = String::new();
 
     for i in 0..dict.n_children() {
         let entry = dict.child_value(i);
@@ -295,6 +297,8 @@ fn parse_mpris_properties(bus_name: &str, dict: &glib::Variant) -> MediaState {
                     };
                     if mk == "xesam:title" {
                         title = mv.get::<String>().unwrap_or_default();
+                    } else if mk == "mpris:artUrl" {
+                        art_url = mv.get::<String>().unwrap_or_default();
                     } else if mk == "xesam:artist" {
                         let mut parts = Vec::new();
                         for k in 0..mv.n_children() {
@@ -318,6 +322,7 @@ fn parse_mpris_properties(bus_name: &str, dict: &glib::Variant) -> MediaState {
         player_name: pretty_player_name(bus_name),
         title,
         artist,
+        art_url,
         playing,
     }
 }
@@ -343,6 +348,7 @@ mod tests {
                 player_name: "A".to_owned(),
                 title: "Paused".to_owned(),
                 artist: String::new(),
+                art_url: String::new(),
                 playing: false,
             },
         );
@@ -354,6 +360,7 @@ mod tests {
                 player_name: "B".to_owned(),
                 title: "Playing".to_owned(),
                 artist: String::new(),
+                art_url: String::new(),
                 playing: true,
             },
         );

@@ -4,54 +4,56 @@
 
 **A lightweight, native Wayland desktop shell built for [Niri](https://github.com/YaLTeR/niri).**
 
-![Status](https://img.shields.io/badge/status-active%20development-E5DA8A?style=flat-square&labelColor=1C1B1F)
-![Built with Rust](https://img.shields.io/badge/Rust-GTK4-B3D7E4?style=flat-square&labelColor=1C1B1F)
+![Version](https://img.shields.io/badge/version-0.4.0-B3D7E4?style=flat-square&labelColor=1C1B1F)
+![Built with Rust](https://img.shields.io/badge/Rust-GTK4-E5DA8A?style=flat-square&labelColor=1C1B1F)
 ![Compositor](https://img.shields.io/badge/Wayland-Niri-C2D6AE?style=flat-square&labelColor=1C1B1F)
 ![License](https://img.shields.io/badge/license-MIT-F2EEF1?style=flat-square&labelColor=1C1B1F)
-
-<!-- Replace with your desktop screenshot or short demo GIF -->
-<!-- ![ashell preview](assets/preview.png) -->
 
 </div>
 
 > [!NOTE]
-> **`ashell` is currently in active early development.** Features, configuration formats, and defaults may evolve as the project grows toward a fully customizable shell engine.
+> **`ashell` is in active development.** Configuration keys, DSL tags, and preset layouts may continue to change between minor releases.
 
 ---
 
 ## Overview
 
-`ashell` is a fast, minimal desktop shell designed from the ground up for Niri users who want a cohesive, modern aesthetic without sacrificing system resources.
+`ashell` is a native desktop shell written in Rust and GTK4 (`gtk4-layer-shell`) for Niri on Wayland. It focuses on low resource usage, predictable behavior, and practical customization without heavy runtimes or embedded scripting VMs.
 
-- **Lightweight & Native** — Written in Rust and GTK4 with a strictly event-driven design for near-zero idle CPU usage and minimal memory footprint.
-- **Soft Pastel Bento Aesthetic** — Clean surfaces, soft rounded cards, and readable contrast that look sharp out of the box without relying on heavy blur effects.
-- **Live Customization** — Tweak layout, colors, and styling on the fly with instant hot-reload via `config.json` and `style.css`.
-- **Keyboard & Wayland First** — Built to pair naturally with Niri keybinds through fast single-instance CLI commands.
-
----
-
-## Current Features
-
-- **Status Bar** — Niri workspaces, active window title, clock & date, system tray, and custom script modules.
-- **Control Center** — Volume, microphone, brightness sliders, power profiles, and media controls.
-- **Quick Panels** — Top-slide dropdowns for Wi-Fi, Bluetooth, Wallpaper Picker, Clipboard History, Screenshot, and Session/Power actions.
-- **App Launcher** — Fast keyboard-driven application search with frecency ranking.
-- **Notifications & OSD** — Built-in notification toasts, notification center with Do Not Disturb, and floating volume/brightness OSD.
+- **Event-driven architecture** — Reads Niri IPC (`$NIRI_SOCKET`), `nmcli monitor`, `pactl subscribe`, `wl-paste --watch`, sysfs (`inotify`), and D-Bus signals directly. No polling loops for core system state.
+- **Native animations & transitions** — Closed-form spring physics (`AnimBox` via `gsk::Transform`), sliding workspace/tab indicator with velocity stretch, staggered card reveals, and optional transient GLSL transitions via `gtk4::GLArea` (compatible with GTK4's Vulkan renderer).
+- **Declarative widgets (no JS engine)** — Write custom windows, components (`<component>` + `<slot />`), keyed lists (`<for>`), expressions (`{{ ... }}`), and custom data `<source>` entries in plain XML, hot-reloaded atomically through `gio::FileMonitor`.
+- **Shareable presets** — Bundle `preset.json`, `animations.json`, `style.css`, `shaders/`, `components/`, and `widgets/` under `~/.config/ashell/presets/<name>/` and switch live without restarting backend monitors.
+- **Soft Pastel Bento defaults** — Clean alabaster surfaces and subtle rounded cards that work out of the box without compositor blur.
 
 ---
 
-## Getting Started
+## Features (v0.4.0)
 
-### Prerequisites (Arch / CachyOS)
-Make sure you have Niri running along with the base runtime packages:
+- **Status Bar** — Niri workspaces with sliding indicator, active window title, clock/date, system tray (`StatusNotifierWatcher`), notification dot, quick settings pill, and custom script modules.
+- **Overlay Panels** — Control Center (Wi-Fi/Bluetooth tiles, audio/mic/brightness sliders with drag guard, battery/power profiles, MPRIS media), Wi-Fi (`nmcli`, inline password, forget), Bluetooth (`org.bluez`, on-demand discovery), Wallpaper Picker (`awww` + cached thumbnails), Clipboard History (`wl-clipboard`, text & images), Screenshot (area/window/screen via Niri IPC), App Launcher (`gio::AppInfo` fuzzy search + frecency), Notification Center (DND, history, toasts), and Session Menu (lock/suspend/logout/reboot/shutdown).
+- **Animation & GLSL Engine (`src/anim/`)** — Presets (`spring-drop`, `hinge-3d`, `pop-origin`, `slide-edge`, `fade`, `shader`), GPU snapshot caching while animating panels with images, `reduce_motion` support, and 4 built-in shaders (`genie-up`, `pixel-dissolve`, `crt-collapse`, `soft-wipe`) with automatic fallback to `spring-drop` on compile/GL errors.
+- **Declarative Engine & StateBus (`src/engine/`)** — Fine-grained reactive signals, `ActionRegistry`, pure-Rust expression evaluator (arithmetic, logic, ternary, pipe formatters, `$value`), `roxmltree` XML compiler, keyed reconciliation, and `<source>` runner with `PR_SET_PDEATHSIG(SIGTERM)`.
+- **Presets & Tooling (`src/preset/`, CLI)** — Embedded default `pastel-bento` preset (backward-compatible with existing `config.json` / `style.css`), atomic hot-reload, offline validator (`xml`, `json`, `css`, and headless EGL `glsl` compile check), and live `StateBus` inspector.
+
+---
+
+## Prerequisites (Arch / CachyOS)
+
 ```bash
 sudo pacman -S gtk4 gtk4-layer-shell networkmanager wl-clipboard pipewire-pulse upower bluez awww imagemagick
 ```
-*(Optional: `power-profiles-daemon` for power mode switching, and `hyprlock` or `swaylock` for screen locking.)*
 
-### Build & Install
+Optional:
+- `power-profiles-daemon` for power mode switching
+- `hyprlock` or `swaylock` for screen locking (`session.lock_command`)
+
+---
+
+## Build & Install
+
 ```bash
-git clone [https://github.com/inouerakan/ashell.git](https://github.com/inouerakan/ashell.git)
+git clone https://github.com/inouerakan/ashell.git
 cd ashell
 cargo build --release
 
@@ -61,38 +63,87 @@ cp style.css ~/.config/ashell/style.css
 cp config.example.json ~/.config/ashell/config.json
 ```
 
-### Run with Niri
-Add `ashell` to your Niri startup config (`~/.config/niri/config.kdl`):
+---
+
+## Niri Integration
+
+Add `ashell` to `~/.config/niri/config.kdl`:
+
 ```kdl
 spawn-at-startup "ashell"
-```
 
-You can also bind panels and controls directly to your preferred shortcuts:
-```kdl
 binds {
-    Mod+Space { spawn "ashell" "toggle" "launcher"; }
-    Mod+S     { spawn "ashell" "toggle" "control-center"; }
-    Mod+N     { spawn "ashell" "toggle" "notifications"; }
-    Mod+V     { spawn "ashell" "toggle" "clipboard"; }
+    Mod+Space     { spawn "ashell" "toggle" "launcher"; }
+    Mod+S         { spawn "ashell" "toggle" "control-center"; }
+    Mod+N         { spawn "ashell" "toggle" "notifications"; }
+    Mod+V         { spawn "ashell" "toggle" "clipboard"; }
+    Mod+Alt+L     { spawn "ashell" "session" "lock"; }
+
+    XF86AudioRaiseVolume  allow-when-locked=true { spawn "ashell" "audio" "up"; }
+    XF86AudioLowerVolume  allow-when-locked=true { spawn "ashell" "audio" "down"; }
+    XF86AudioMute         allow-when-locked=true { spawn "ashell" "audio" "mute"; }
+    XF86AudioMicMute      allow-when-locked=true { spawn "ashell" "audio" "mic-mute"; }
+    XF86MonBrightnessUp   allow-when-locked=true { spawn "ashell" "brightness" "up"; }
+    XF86MonBrightnessDown allow-when-locked=true { spawn "ashell" "brightness" "down"; }
 }
 ```
+
+---
+
+## CLI Reference
+
+```bash
+# Runtime toggles & controls
+ashell
+ashell toggle <bar|wallpaper|wifi|clipboard|screenshot|control-center|bluetooth|session|launcher|notifications>
+ashell audio <up|down|mute|mic-mute>
+ashell brightness <up|down>
+ashell media <toggle|next|prev>
+ashell session lock
+
+# Presets, declarative widgets & diagnostics
+ashell preset list
+ashell preset init <name>
+ashell preset use <name>
+ashell validate [path]
+ashell inspect [--watch]
+ashell reload
+ashell eval <expr>
+ashell dispatch <action-expr>
+```
+
+---
+
+## Customization & Presets
+
+Configuration files are resolved in order (`$XDG_CONFIG_HOME/ashell/` → `~/.config/ashell/` → `./` → embedded defaults):
+
+- `config.json` — Theme tokens, bar layout, panel widths, animations, and optional `"preset"` field.
+- `style.css` — Base styling (`PRIORITY_USER`), layered beneath the active preset's `style.css` (`+1`) and `config.json` theme overrides (`+2`).
+- `presets/<name>/` — Self-contained layout/theme package (`preset.json`, `animations.json`, `style.css`, `shaders/`, `components/`, `widgets/`).
+- `components/*.xml` & `widgets/*.xml` — Standalone user XML components and widgets loaded alongside the active preset. Run `ashell preset init <name>` to generate starter examples.
+- `shaders/*.glsl` — Custom fragment transitions implementing `vec4 transition_color(vec2 uv)`.
+
+---
+
+## Documentation
+
+- [Release Snapshot v0.4.0](docs/snapshots/v0.4.0.md)
 
 ---
 
 ## Roadmap
 
 - [x] Core Status Bar & Niri IPC integration
-- [x] Essential daily-driver panels (Wi-Fi, Bluetooth, Audio, Brightness, Media, Clipboard, Launcher, Notifications, Tray)
-- [x] Live hot-reload theming (`config.json` & `style.css`)
-- [ ] **Custom Animation Engine** — Spring physics, sliding indicators, and custom GLSL transitions inspired by Niri
-- [ ] **Declarative Widget Engine** — Build custom modules and layouts using simple HTML-like markup
-- [ ] **Shareable Presets** — Install and switch community-made layouts and themes effortlessly
+- [x] Daily-driver panels (Wi-Fi, Bluetooth, Audio, Brightness, Media, Clipboard, Screenshot, Launcher, Notifications, Tray, Session)
+- [x] Spring animation engine, sliding indicators, stagger reveals & transient GLSL transitions
+- [x] Declarative XML widget engine, `StateBus`, and custom `<source>` runner
+- [x] Shareable preset system & CLI developer tools (`preset`, `validate`, `inspect`, `reload`)
+- [ ] Optional declarative-only mode (runtime lazy service activation from `ServicePlan`)
+- [ ] Optional HTTP album art cache for remote MPRIS players
+- [ ] Tray action bindings (`tray.activate` / `tray.menu`) in the declarative DSL
 
 ---
-
-## Contributing
-
-Feedback, ideas, and bug reports are welcome! Since `ashell` is still evolving quickly, feel free to open an Issue first if you want to discuss a larger change or new feature.
 
 ## License
 

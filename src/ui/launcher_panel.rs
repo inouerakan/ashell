@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gtk4::gdk;
 use gtk4::glib;
@@ -8,21 +9,24 @@ use gtk4::graphene;
 use gtk4::prelude::*;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
-use crate::config::Config;
+use crate::anim::AnimBox;
+use crate::config::{BarPosition, Config};
 use crate::launcher::{self, AppEntry};
 
-const REVEAL_DURATION_MS: u32 = 180;
 const CARD_WIDTH: i32 = 520;
+const APPS_CACHE_TTL: Duration = Duration::from_secs(60);
+const DEFERRED_CLEAR_SECS: u32 = 3;
 
 struct LauncherInner {
     window: gtk4::ApplicationWindow,
-    revealer: gtk4::Revealer,
+    anim_box: AnimBox,
     card: gtk4::Box,
     search_entry: gtk4::Entry,
     list_scroll: gtk4::ScrolledWindow,
     list_box: gtk4::Box,
     meta_label: gtk4::Label,
     apps: Vec<AppEntry>,
+    apps_loaded_at: Option<Instant>,
     frecency: HashMap<String, u32>,
     filtered: Vec<usize>,
     row_widgets: Vec<gtk4::Box>,
@@ -30,6 +34,7 @@ struct LauncherInner {
     max_results: usize,
     show_descriptions: bool,
     show_icons: bool,
+    cleanup_source: Option<glib::SourceId>,
     is_open: bool,
     on_open_changed: Rc<dyn Fn(bool)>,
 }
@@ -47,7 +52,7 @@ impl LauncherPanel {
             .orientation(gtk4::Orientation::Vertical)
             .spacing(10)
             .width_request(CARD_WIDTH)
-            .css_classes(["dropdown-card", "launcher-panel"])
+            .css_classes(["dropdown-card", "launcher-panel", "anim-managed"])
             .build();
 
         let search_row = gtk4::Box::builder()
@@ -95,22 +100,18 @@ impl LauncherPanel {
             .build();
         card.append(&scroll);
 
-        let revealer = gtk4::Revealer::builder()
-            .transition_type(gtk4::RevealerTransitionType::SlideDown)
-            .transition_duration(REVEAL_DURATION_MS)
-            .reveal_child(false)
-            .hexpand(true)
-            .halign(gtk4::Align::Center)
-            .valign(gtk4::Align::Start)
-            .child(&card)
-            .build();
+        let anim_box = AnimBox::new();
+        anim_box.set_hexpand(true);
+        anim_box.set_halign(gtk4::Align::Center);
+        anim_box.set_valign(gtk4::Align::Start);
+        anim_box.set_child(Some(&card));
 
         let backdrop = gtk4::Box::builder()
             .hexpand(true)
             .vexpand(true)
             .css_classes(["picker-backdrop"])
             .build();
-        backdrop.append(&revealer);
+        backdrop.append(&anim_box);
 
         let window = gtk4::ApplicationWindow::builder()
             .application(app)
@@ -132,13 +133,14 @@ impl LauncherPanel {
 
         let inner = Rc::new(RefCell::new(LauncherInner {
             window: window.clone(),
-            revealer: revealer.clone(),
+            anim_box: anim_box.clone(),
             card: card.clone(),
             search_entry: search_entry.clone(),
             list_scroll: scroll,
             list_box,
             meta_label,
             apps: Vec::new(),
+            apps_loaded_at: None,
             frecency: HashMap::new(),
             filtered: Vec::new(),
             row_widgets: Vec::new(),
@@ -146,6 +148,7 @@ impl LauncherPanel {
             max_results: 8,
             show_descriptions: true,
             show_icons: true,
+            cleanup_source: None,
             is_open: false,
             on_open_changed: Rc::new(on_open_changed),
         }));
@@ -168,23 +171,41 @@ impl LauncherPanel {
         }
 
         let inner_weak = Rc::downgrade(&panel.inner);
-        revealer.connect_child_revealed_notify(move |rev| {
+        anim_box.set_on_closed(move || {
             let Some(rc) = inner_weak.upgrade() else {
                 return;
             };
-            let (win, list_box) = {
+            let win = {
                 let Ok(mut guard) = rc.try_borrow_mut() else {
                     return;
                 };
-                if rev.is_child_revealed() || guard.is_open {
+                if guard.is_open {
                     return;
                 }
-                guard.apps.clear();
-                guard.filtered.clear();
-                guard.row_widgets.clear();
-                (guard.window.clone(), guard.list_box.clone())
+                if let Some(prev) = guard.cleanup_source.take() {
+                    prev.remove();
+                }
+                let weak_clear = Rc::downgrade(&rc);
+                let src = glib::timeout_add_seconds_local_once(DEFERRED_CLEAR_SECS, move || {
+                    if let Some(inner_rc) = weak_clear.upgrade() {
+                        let list_box = {
+                            let Ok(mut g) = inner_rc.try_borrow_mut() else {
+                                return;
+                            };
+                            g.cleanup_source = None;
+                            if g.is_open {
+                                return;
+                            }
+                            g.filtered.clear();
+                            g.row_widgets.clear();
+                            g.list_box.clone()
+                        };
+                        clear_box(&list_box);
+                    }
+                });
+                guard.cleanup_source = Some(src);
+                guard.window.clone()
             };
-            clear_box(&list_box);
             win.set_keyboard_mode(KeyboardMode::None);
             win.set_visible(false);
         });
@@ -231,13 +252,13 @@ impl LauncherPanel {
     }
 
     pub fn apply_config(&self, config: &Config) {
-        let (revealer, card, list_scroll, search_entry) = {
+        let (anim_box, card, list_scroll, search_entry) = {
             let mut guard = self.inner.borrow_mut();
             guard.max_results = config.launcher.max_results;
             guard.show_descriptions = config.launcher.show_descriptions;
             guard.show_icons = config.launcher.show_icons;
             (
-                guard.revealer.clone(),
+                guard.anim_box.clone(),
                 guard.card.clone(),
                 guard.list_scroll.clone(),
                 guard.search_entry.clone(),
@@ -245,90 +266,97 @@ impl LauncherPanel {
         };
         list_scroll.set_max_content_height(config.launcher.max_height);
         search_entry.set_placeholder_text(Some(&config.launcher.placeholder));
-        crate::ui::apply_overlay_layout(
-            &revealer,
+        let panel_anim = config.animations.resolve_panel(
+            "launcher",
+            config.bar.position == BarPosition::Bottom,
+            0.5,
+        );
+        crate::ui::apply_anim_overlay_layout(
+            &anim_box,
             &card,
             config.bar.position,
             config.launcher.panel_width,
-            config.animations.effective_reveal_ms(),
+            panel_anim,
         );
     }
 
     pub fn open(&self, _bar_height: i32) {
-        let apps = launcher::load_apps();
+        let needs_apps_reload = {
+            let inner = self.inner.borrow();
+            inner.apps.is_empty()
+                || inner
+                    .apps_loaded_at
+                    .is_none_or(|t| t.elapsed() > APPS_CACHE_TTL)
+        };
+        let apps_opt = needs_apps_reload.then(launcher::load_apps);
         let frecency = launcher::load_frecency();
 
-        let (window, revealer, card, entry, on_open_changed) = {
+        let (window, anim_box, entry, needs_rebuild, on_open_changed) = {
             let mut inner = self.inner.borrow_mut();
             if inner.is_open {
                 return;
             }
             inner.is_open = true;
-            inner.apps = apps;
+            if let Some(src) = inner.cleanup_source.take() {
+                src.remove();
+            }
+            if let Some(apps) = apps_opt {
+                inner.apps = apps;
+                inner.apps_loaded_at = Some(Instant::now());
+            }
             inner.frecency = frecency;
             inner.selected_idx = 0;
+            let needs_rebuild = needs_apps_reload || inner.row_widgets.is_empty() || !inner.search_entry.text().is_empty();
             (
                 inner.window.clone(),
-                inner.revealer.clone(),
-                inner.card.clone(),
+                inner.anim_box.clone(),
                 inner.search_entry.clone(),
+                needs_rebuild,
                 Rc::clone(&inner.on_open_changed),
             )
         };
 
-        entry.set_text("");
-        self.rebuild_results("");
+        if !entry.text().is_empty() {
+            entry.set_text("");
+        }
+        if needs_rebuild {
+            self.rebuild_results("");
+        }
 
-        revealer.set_margin_top(0);
+        anim_box.set_margin_top(0);
         window.set_keyboard_mode(KeyboardMode::Exclusive);
         window.set_visible(true);
         on_open_changed(true);
+        anim_box.open();
 
         let inner_weak = Rc::downgrade(&self.inner);
         glib::idle_add_local_once(move || {
             let Some(rc) = inner_weak.upgrade() else {
                 return;
             };
-            let open = rc.try_borrow().is_ok_and(|g| g.is_open);
-            if open {
-                card.add_css_class("open");
-                revealer.set_reveal_child(true);
+            if rc.try_borrow().is_ok_and(|g| g.is_open) {
                 entry.grab_focus();
             }
         });
     }
 
     pub fn close(&self) {
-        let (window, revealer, card, list_box, on_open_changed, was_revealed) = {
+        let (window, anim_box, on_open_changed) = {
             let mut inner = self.inner.borrow_mut();
             if !inner.is_open {
                 return;
             }
             inner.is_open = false;
-            let was_rev = inner.revealer.is_child_revealed();
-            if !was_rev {
-                inner.apps.clear();
-                inner.filtered.clear();
-                inner.row_widgets.clear();
-            }
             (
                 inner.window.clone(),
-                inner.revealer.clone(),
-                inner.card.clone(),
-                inner.list_box.clone(),
+                inner.anim_box.clone(),
                 Rc::clone(&inner.on_open_changed),
-                was_rev,
             )
         };
 
+        window.set_keyboard_mode(KeyboardMode::None);
         on_open_changed(false);
-        card.remove_css_class("open");
-        revealer.set_reveal_child(false);
-        if !was_revealed {
-            clear_box(&list_box);
-            window.set_keyboard_mode(KeyboardMode::None);
-            window.set_visible(false);
-        }
+        anim_box.close();
     }
 
     fn rebuild_results(&self, query: &str) {
@@ -487,6 +515,7 @@ fn build_app_row(
         .hexpand(true)
         .halign(gtk4::Align::Start)
         .xalign(0.0)
+        .width_chars(0)
         .ellipsize(gtk4::pango::EllipsizeMode::End)
         .css_classes(["launcher-app-name"])
         .build();
@@ -498,6 +527,7 @@ fn build_app_row(
             .hexpand(true)
             .halign(gtk4::Align::Start)
             .xalign(0.0)
+            .width_chars(0)
             .ellipsize(gtk4::pango::EllipsizeMode::End)
             .css_classes(["launcher-app-desc"])
             .build();

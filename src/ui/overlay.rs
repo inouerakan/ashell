@@ -16,8 +16,40 @@ pub enum OverlayId {
     Notifications,
 }
 
+impl OverlayId {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Wallpaper => "wallpaper",
+            Self::Wifi => "wifi",
+            Self::Clipboard => "clipboard",
+            Self::Screenshot => "screenshot",
+            Self::ControlCenter => "control-center",
+            Self::Bluetooth => "bluetooth",
+            Self::Session => "session",
+            Self::Launcher => "launcher",
+            Self::Notifications => "notifications",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "wallpaper" => Some(Self::Wallpaper),
+            "wifi" => Some(Self::Wifi),
+            "clipboard" => Some(Self::Clipboard),
+            "screenshot" => Some(Self::Screenshot),
+            "control-center" | "control_center" => Some(Self::ControlCenter),
+            "bluetooth" => Some(Self::Bluetooth),
+            "session" => Some(Self::Session),
+            "launcher" => Some(Self::Launcher),
+            "notifications" => Some(Self::Notifications),
+            _ => None,
+        }
+    }
+}
+
 type OpenFn = Rc<dyn Fn(i32)>;
 type CloseFn = Rc<dyn Fn()>;
+type ChangeFn = Rc<dyn Fn(Option<OverlayId>)>;
 
 struct OverlayEntry {
     open: OpenFn,
@@ -28,6 +60,7 @@ struct OverlayEntry {
 struct CoordinatorInner {
     active: Option<OverlayId>,
     overlays: HashMap<OverlayId, OverlayEntry>,
+    listeners: Vec<ChangeFn>,
 }
 
 /// Ensures only one top-slide overlay dropdown can be open at a time on the GTK4 main thread.
@@ -67,7 +100,7 @@ impl OverlayCoordinator {
     }
 
     pub fn open(&self, id: OverlayId, bar_height: i32) {
-        let (to_close, to_open) = {
+        let (to_close, to_open, next_active, listeners) = {
             let mut inner = self.inner.borrow_mut();
             if inner.active == Some(id) {
                 return;
@@ -76,10 +109,14 @@ impl OverlayCoordinator {
                 .active
                 .and_then(|prev_id| inner.overlays.get(&prev_id).map(|e| Rc::clone(&e.close)));
             let next = inner.overlays.get(&id).map(|e| Rc::clone(&e.open));
-            inner.active = next.as_ref().map(|_| id);
-            (prev, next)
+            let next_active = next.as_ref().map(|_| id);
+            inner.active = next_active;
+            (prev, next, next_active, inner.listeners.clone())
         };
 
+        for cb in listeners {
+            cb(next_active);
+        }
         if let Some(close_fn) = to_close {
             close_fn();
         }
@@ -89,26 +126,53 @@ impl OverlayCoordinator {
     }
 
     pub fn close(&self, id: OverlayId) {
-        let to_close = {
+        let (to_close, listeners) = {
             let mut inner = self.inner.borrow_mut();
             if inner.active != Some(id) {
                 return;
             }
             inner.active = None;
-            inner.overlays.get(&id).map(|e| Rc::clone(&e.close))
+            (
+                inner.overlays.get(&id).map(|e| Rc::clone(&e.close)),
+                inner.listeners.clone(),
+            )
         };
 
+        for cb in listeners {
+            cb(None);
+        }
         if let Some(close_fn) = to_close {
             close_fn();
         }
     }
 
+    /// Closes whichever overlay is currently open, if any.
+    pub fn close_active(&self) {
+        let active = self.inner.borrow().active;
+        if let Some(id) = active {
+            self.close(id);
+        }
+    }
+
+    /// Subscribes to active-overlay changes (e.g. to publish `overlay.active` to `StateBus`).
+    pub fn add_change_listener(&self, cb: impl Fn(Option<OverlayId>) + 'static) {
+        self.inner.borrow_mut().listeners.push(Rc::new(cb));
+    }
+
     /// Synchronizes coordinator state when an overlay dismisses itself
     /// (for example via Escape, close button, or clicking the backdrop).
     pub fn notify_closed(&self, id: OverlayId) {
-        let mut inner = self.inner.borrow_mut();
-        if inner.active == Some(id) {
-            inner.active = None;
+        let listeners = {
+            let mut inner = self.inner.borrow_mut();
+            if inner.active == Some(id) {
+                inner.active = None;
+                inner.listeners.clone()
+            } else {
+                return;
+            }
+        };
+        for cb in listeners {
+            cb(None);
         }
     }
 

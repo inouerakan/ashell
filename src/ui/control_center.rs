@@ -9,15 +9,15 @@ use gtk4::graphene;
 use gtk4::prelude::*;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
+use crate::anim::{AnimBox, AnimationsConfig, StaggerController};
 use crate::audio::{AudioCommand, AudioState};
 use crate::bluetooth::BluetoothState;
 use crate::brightness::{BrightnessController, BrightnessState};
-use crate::config::Config;
+use crate::config::{BarPosition, Config};
 use crate::media::{MediaAction, MediaController, MediaState};
 use crate::power::{BatteryState, PowerController, PowerProfileState};
 use crate::wifi::WifiStatus;
 
-const REVEAL_DURATION_MS: u32 = 220;
 const CARD_WIDTH: i32 = 380;
 const SLIDER_THROTTLE_MS: u64 = 45;
 const SLIDER_COOLDOWN_MS: u64 = 400;
@@ -116,7 +116,7 @@ pub fn volume_icon_name(volume: u8, muted: bool) -> &'static str {
 
 struct ControlCenterInner {
     window: gtk4::ApplicationWindow,
-    revealer: gtk4::Revealer,
+    anim_box: AnimBox,
     card: gtk4::Box,
     is_open: bool,
     on_open_changed: Rc<dyn Fn(bool)>,
@@ -124,14 +124,14 @@ struct ControlCenterInner {
 
     // Header & quick tiles
     power_btn: gtk4::Button,
-    tiles_row: gtk4::Box,
+    tiles_wrap: AnimBox,
     wifi_tile: gtk4::Box,
     wifi_tile_sub: gtk4::Label,
     bt_tile: gtk4::Box,
     bt_tile_sub: gtk4::Label,
 
     // Audio output
-    sliders_card: gtk4::Box,
+    sliders_wrap: AnimBox,
     vol_row: gtk4::Box,
     vol_mute_btn: gtk4::Button,
     vol_scale: gtk4::Scale,
@@ -157,7 +157,7 @@ struct ControlCenterInner {
     brightness_available: bool,
 
     // Battery & power profiles
-    power_card: gtk4::Box,
+    power_wrap: AnimBox,
     battery_row: gtk4::Box,
     battery_icon: gtk4::Image,
     battery_pct: gtk4::Label,
@@ -168,13 +168,15 @@ struct ControlCenterInner {
     profiles_available: bool,
 
     // Media MPRIS
-    media_card: gtk4::Box,
+    media_wrap: AnimBox,
     media_available: bool,
     media_player: gtk4::Label,
     media_title: gtk4::Label,
     media_artist: gtk4::Label,
     media_play_btn: gtk4::Button,
 
+    stagger: StaggerController,
+    anim_cfg: AnimationsConfig,
     cc_cfg: crate::config::ControlCenterConfig,
     audio_tx: Sender<AudioCommand>,
 }
@@ -205,7 +207,7 @@ impl ControlCenterPanel {
             .orientation(gtk4::Orientation::Vertical)
             .spacing(10)
             .width_request(CARD_WIDTH)
-            .css_classes(["dropdown-card", "control-center"])
+            .css_classes(["dropdown-card", "control-center", "anim-managed"])
             .build();
 
         // Header
@@ -271,7 +273,9 @@ impl ControlCenterPanel {
 
         tiles_row.append(&wifi_tile);
         tiles_row.append(&bt_tile);
-        card.append(&tiles_row);
+        let tiles_wrap = AnimBox::new();
+        tiles_wrap.set_child(Some(&tiles_row));
+        card.append(&tiles_wrap);
 
         // Sliders Bento Card (Volume, Mic, Brightness)
         let sliders_card = gtk4::Box::builder()
@@ -377,13 +381,14 @@ impl ControlCenterPanel {
             });
         }
         sliders_card.append(&bright_row);
-        card.append(&sliders_card);
+        let sliders_wrap = AnimBox::new();
+        sliders_wrap.set_child(Some(&sliders_card));
+        card.append(&sliders_wrap);
 
         // Battery & Power Profiles Bento Card
         let power_card = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(8)
-            .visible(false)
             .css_classes(["cc-section"])
             .build();
 
@@ -463,13 +468,15 @@ impl ControlCenterPanel {
             profile_buttons.push((id.to_owned(), btn));
         }
         power_card.append(&profiles_row);
-        card.append(&power_card);
+        let power_wrap = AnimBox::new();
+        power_wrap.set_visible(false);
+        power_wrap.set_child(Some(&power_card));
+        card.append(&power_wrap);
 
         // Media MPRIS Card
         let media_card = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
             .spacing(10)
-            .visible(false)
             .css_classes(["cc-media-card"])
             .build();
 
@@ -482,18 +489,24 @@ impl ControlCenterPanel {
         let media_player = gtk4::Label::builder()
             .label("Media")
             .halign(gtk4::Align::Start)
+            .xalign(0.0)
+            .width_chars(0)
             .ellipsize(gtk4::pango::EllipsizeMode::End)
             .css_classes(["cc-media-player"])
             .build();
         let media_title = gtk4::Label::builder()
             .label("")
             .halign(gtk4::Align::Start)
+            .xalign(0.0)
+            .width_chars(0)
             .ellipsize(gtk4::pango::EllipsizeMode::End)
             .css_classes(["cc-media-title"])
             .build();
         let media_artist = gtk4::Label::builder()
             .label("")
             .halign(gtk4::Align::Start)
+            .xalign(0.0)
+            .width_chars(0)
             .ellipsize(gtk4::pango::EllipsizeMode::End)
             .css_classes(["cc-media-artist"])
             .build();
@@ -544,25 +557,25 @@ impl ControlCenterPanel {
         media_controls.append(&next_btn);
         media_card.append(&media_text);
         media_card.append(&media_controls);
-        card.append(&media_card);
+        let media_wrap = AnimBox::new();
+        media_wrap.set_visible(false);
+        media_wrap.set_child(Some(&media_card));
+        card.append(&media_wrap);
 
-        let revealer = gtk4::Revealer::builder()
-            .transition_type(gtk4::RevealerTransitionType::SlideDown)
-            .transition_duration(REVEAL_DURATION_MS)
-            .reveal_child(false)
-            .hexpand(true)
-            .halign(gtk4::Align::End)
-            .valign(gtk4::Align::Start)
-            .margin_end(10)
-            .child(&card)
-            .build();
+        let anim_box = AnimBox::new();
+        anim_box.set_cache_on_open(false);
+        anim_box.set_hexpand(true);
+        anim_box.set_halign(gtk4::Align::End);
+        anim_box.set_valign(gtk4::Align::Start);
+        anim_box.set_margin_end(10);
+        anim_box.set_child(Some(&card));
 
         let backdrop = gtk4::Box::builder()
             .hexpand(true)
             .vexpand(true)
             .css_classes(["picker-backdrop"])
             .build();
-        backdrop.append(&revealer);
+        backdrop.append(&anim_box);
 
         let window = gtk4::ApplicationWindow::builder()
             .application(app)
@@ -584,18 +597,18 @@ impl ControlCenterPanel {
 
         let inner = Rc::new(RefCell::new(ControlCenterInner {
             window: window.clone(),
-            revealer: revealer.clone(),
+            anim_box: anim_box.clone(),
             card: card.clone(),
             is_open: false,
             on_open_changed: Rc::new(on_open_changed),
             updating_ui,
             power_btn,
-            tiles_row,
+            tiles_wrap,
             wifi_tile,
             wifi_tile_sub,
             bt_tile,
             bt_tile_sub,
-            sliders_card,
+            sliders_wrap,
             vol_row,
             vol_mute_btn,
             vol_scale,
@@ -615,7 +628,7 @@ impl ControlCenterPanel {
             bright_pct,
             bright_sync,
             brightness_available: false,
-            power_card,
+            power_wrap,
             battery_row,
             battery_icon,
             battery_pct,
@@ -624,12 +637,14 @@ impl ControlCenterPanel {
             profile_buttons,
             battery_present: false,
             profiles_available: false,
-            media_card,
+            media_wrap,
             media_available: false,
             media_player,
             media_title,
             media_artist,
             media_play_btn,
+            stagger: StaggerController::new(),
+            anim_cfg: AnimationsConfig::default(),
             cc_cfg: crate::config::ControlCenterConfig::default(),
             audio_tx,
         }));
@@ -637,7 +652,7 @@ impl ControlCenterPanel {
         let panel = Self { inner };
 
         let inner_weak = Rc::downgrade(&panel.inner);
-        revealer.connect_child_revealed_notify(move |rev| {
+        anim_box.set_on_closed(move || {
             let Some(rc) = inner_weak.upgrade() else {
                 return;
             };
@@ -645,7 +660,7 @@ impl ControlCenterPanel {
                 let Ok(guard) = rc.try_borrow() else {
                     return;
                 };
-                if rev.is_child_revealed() || guard.is_open {
+                if guard.is_open {
                     return;
                 }
                 guard.window.clone()
@@ -688,20 +703,20 @@ impl ControlCenterPanel {
 
     pub fn apply_config(&self, config: &Config) {
         let (
-            revealer,
+            anim_box,
             card,
             power_btn,
-            tiles_row,
-            sliders_card,
+            tiles_wrap,
+            sliders_wrap,
             vol_row,
             mic_row,
             bright_row,
             sinks_box,
             sources_box,
-            power_card,
+            power_wrap,
             battery_row,
             profiles_row,
-            media_card,
+            media_wrap,
             has_sinks,
             has_sources,
             bright_avail,
@@ -711,21 +726,22 @@ impl ControlCenterPanel {
         ) = {
             let mut guard = self.inner.borrow_mut();
             guard.cc_cfg = config.control_center.clone();
+            guard.anim_cfg = config.animations.clone();
             (
-                guard.revealer.clone(),
+                guard.anim_box.clone(),
                 guard.card.clone(),
                 guard.power_btn.clone(),
-                guard.tiles_row.clone(),
-                guard.sliders_card.clone(),
+                guard.tiles_wrap.clone(),
+                guard.sliders_wrap.clone(),
                 guard.vol_row.clone(),
                 guard.mic_row.clone(),
                 guard.bright_row.clone(),
                 guard.sinks_box.clone(),
                 guard.sources_box.clone(),
-                guard.power_card.clone(),
+                guard.power_wrap.clone(),
                 guard.battery_row.clone(),
                 guard.profiles_row.clone(),
-                guard.media_card.clone(),
+                guard.media_wrap.clone(),
                 guard.last_sinks.len() > 1,
                 guard.last_sources.len() > 1,
                 guard.brightness_available,
@@ -735,89 +751,103 @@ impl ControlCenterPanel {
             )
         };
         let cc = &config.control_center;
+        let item_anim = config.animations.resolve_stagger_item();
+        for w in [&tiles_wrap, &sliders_wrap, &power_wrap, &media_wrap] {
+            w.set_panel_anim(item_anim.clone());
+        }
+
         power_btn.set_visible(cc.show_session_button);
-        tiles_row.set_visible(cc.show_quick_tiles);
+        tiles_wrap.set_visible(cc.show_quick_tiles);
         vol_row.set_visible(cc.show_volume_slider);
         mic_row.set_visible(cc.show_mic_slider);
         let show_bright = cc.show_brightness_slider && bright_avail;
         bright_row.set_visible(show_bright);
         sinks_box.set_visible(cc.show_sink_switcher && cc.show_volume_slider && has_sinks);
         sources_box.set_visible(cc.show_source_switcher && cc.show_mic_slider && has_sources);
-        sliders_card.set_visible(cc.show_volume_slider || cc.show_mic_slider || show_bright);
+        sliders_wrap.set_visible(cc.show_volume_slider || cc.show_mic_slider || show_bright);
         let show_bat = cc.show_battery_card && bat_present;
         let show_prof = cc.show_power_profiles && prof_avail;
         battery_row.set_visible(show_bat);
         profiles_row.set_visible(show_prof);
-        power_card.set_visible(show_bat || show_prof);
-        media_card.set_visible(cc.show_media_card && media_avail);
+        power_wrap.set_visible(show_bat || show_prof);
+        media_wrap.set_visible(cc.show_media_card && media_avail);
 
-        crate::ui::apply_overlay_layout(
-            &revealer,
+        let panel_anim = config.animations.resolve_panel(
+            "control_center",
+            config.bar.position == BarPosition::Bottom,
+            0.85,
+        );
+        crate::ui::apply_anim_overlay_layout(
+            &anim_box,
             &card,
             config.bar.position,
             config.control_center.panel_width,
-            config.animations.effective_reveal_ms(),
+            panel_anim,
         );
     }
 
     pub fn open(&self, _bar_height: i32) {
-        let (window, revealer, card, on_open_changed, audio_tx) = {
+        let (window, anim_box, stagger, anim_cfg, wraps, on_open_changed, audio_tx) = {
             let mut inner = self.inner.borrow_mut();
             if inner.is_open {
                 return;
             }
             inner.is_open = true;
+            let wraps = [
+                inner.tiles_wrap.clone(),
+                inner.sliders_wrap.clone(),
+                inner.power_wrap.clone(),
+                inner.media_wrap.clone(),
+            ];
             (
                 inner.window.clone(),
-                inner.revealer.clone(),
-                inner.card.clone(),
+                inner.anim_box.clone(),
+                inner.stagger.clone(),
+                inner.anim_cfg.clone(),
+                wraps,
                 Rc::clone(&inner.on_open_changed),
                 inner.audio_tx.clone(),
             )
         };
 
         let _ = audio_tx.send_blocking(AudioCommand::Refresh);
-        revealer.set_margin_top(0);
+        anim_box.set_margin_top(0);
         window.set_keyboard_mode(KeyboardMode::OnDemand);
         window.set_visible(true);
         on_open_changed(true);
+        anim_box.open();
 
-        let inner_weak = Rc::downgrade(&self.inner);
-        glib::idle_add_local_once(move || {
-            let Some(rc) = inner_weak.upgrade() else {
-                return;
-            };
-            if rc.borrow().is_open {
-                card.add_css_class("open");
-                revealer.set_reveal_child(true);
-            }
-        });
+        let visible_wraps: Vec<AnimBox> = wraps
+            .into_iter()
+            .filter(|w| w.is_visible())
+            .collect();
+        stagger.reveal(
+            &visible_wraps,
+            &anim_cfg.stagger,
+            anim_cfg.enabled,
+            anim_cfg.reduce_motion,
+        );
     }
 
     pub fn close(&self) {
-        let (window, revealer, card, on_open_changed, was_revealed) = {
+        let (window, anim_box, stagger, on_open_changed) = {
             let mut inner = self.inner.borrow_mut();
             if !inner.is_open {
                 return;
             }
             inner.is_open = false;
-            let was_rev = inner.revealer.is_child_revealed();
             (
                 inner.window.clone(),
-                inner.revealer.clone(),
-                inner.card.clone(),
+                inner.anim_box.clone(),
+                inner.stagger.clone(),
                 Rc::clone(&inner.on_open_changed),
-                was_rev,
             )
         };
 
+        stagger.cancel();
+        window.set_keyboard_mode(KeyboardMode::None);
         on_open_changed(false);
-        card.remove_css_class("open");
-        revealer.set_reveal_child(false);
-        if !was_revealed {
-            window.set_keyboard_mode(KeyboardMode::None);
-            window.set_visible(false);
-        }
+        anim_box.close();
     }
 
     pub fn update_wifi(&self, status: &WifiStatus) {
@@ -1034,7 +1064,7 @@ impl ControlCenterPanel {
     }
 
     pub fn update_brightness(&self, state: &BrightnessState) {
-        let (flag, sliders_card, row, scale, pct, sync, show_bright, show_any_slider) = {
+        let (flag, sliders_wrap, row, scale, pct, sync, show_bright, show_any_slider) = {
             let mut guard = self.inner.borrow_mut();
             guard.brightness_available = state.available;
             let show_b = guard.cc_cfg.show_brightness_slider && state.available;
@@ -1042,7 +1072,7 @@ impl ControlCenterPanel {
                 guard.cc_cfg.show_volume_slider || guard.cc_cfg.show_mic_slider || show_b;
             (
                 Rc::clone(&guard.updating_ui),
-                guard.sliders_card.clone(),
+                guard.sliders_wrap.clone(),
                 guard.bright_row.clone(),
                 guard.bright_scale.clone(),
                 guard.bright_pct.clone(),
@@ -1052,7 +1082,7 @@ impl ControlCenterPanel {
             )
         };
         row.set_visible(show_bright);
-        sliders_card.set_visible(show_any_slider);
+        sliders_wrap.set_visible(show_any_slider);
         if !state.available || sync.is_user_active() {
             return;
         }
@@ -1063,13 +1093,13 @@ impl ControlCenterPanel {
     }
 
     pub fn update_battery(&self, state: &BatteryState) {
-        let (card, row, icon, pct, sub, show_bat, show_card) = {
+        let (wrap, row, icon, pct, sub, show_bat, show_card) = {
             let mut guard = self.inner.borrow_mut();
             guard.battery_present = state.present;
             let sb = guard.cc_cfg.show_battery_card && guard.battery_present;
             let sp = guard.cc_cfg.show_power_profiles && guard.profiles_available;
             (
-                guard.power_card.clone(),
+                guard.power_wrap.clone(),
                 guard.battery_row.clone(),
                 guard.battery_icon.clone(),
                 guard.battery_pct.clone(),
@@ -1079,7 +1109,11 @@ impl ControlCenterPanel {
             )
         };
         row.set_visible(show_bat);
-        card.set_visible(show_card);
+        let was_visible = wrap.is_visible();
+        wrap.set_visible(show_card);
+        if show_card && !was_visible {
+            wrap.open();
+        }
         if state.present {
             icon.set_icon_name(Some(state.icon_name()));
             pct.set_label(&format!("Baterai {}%", state.percent));
@@ -1088,13 +1122,13 @@ impl ControlCenterPanel {
     }
 
     pub fn update_power_profiles(&self, state: &PowerProfileState) {
-        let (card, row, buttons, show_prof, show_card) = {
+        let (wrap, row, buttons, show_prof, show_card) = {
             let mut guard = self.inner.borrow_mut();
             guard.profiles_available = state.available;
             let sb = guard.cc_cfg.show_battery_card && guard.battery_present;
             let sp = guard.cc_cfg.show_power_profiles && guard.profiles_available;
             (
-                guard.power_card.clone(),
+                guard.power_wrap.clone(),
                 guard.profiles_row.clone(),
                 guard.profile_buttons.clone(),
                 sp,
@@ -1102,7 +1136,11 @@ impl ControlCenterPanel {
             )
         };
         row.set_visible(show_prof);
-        card.set_visible(show_card);
+        let was_visible = wrap.is_visible();
+        wrap.set_visible(show_card);
+        if show_card && !was_visible {
+            wrap.open();
+        }
         if !state.available {
             return;
         }
@@ -1118,12 +1156,12 @@ impl ControlCenterPanel {
     }
 
     pub fn update_media(&self, state: &MediaState) {
-        let (card, player, title, artist, play_btn, show_card) = {
+        let (wrap, player, title, artist, play_btn, show_card) = {
             let mut guard = self.inner.borrow_mut();
             guard.media_available = state.available;
             let sc = guard.cc_cfg.show_media_card && state.available;
             (
-                guard.media_card.clone(),
+                guard.media_wrap.clone(),
                 guard.media_player.clone(),
                 guard.media_title.clone(),
                 guard.media_artist.clone(),
@@ -1131,7 +1169,11 @@ impl ControlCenterPanel {
                 sc,
             )
         };
-        card.set_visible(show_card);
+        let was_visible = wrap.is_visible();
+        wrap.set_visible(show_card);
+        if show_card && !was_visible {
+            wrap.open();
+        }
         if !state.available {
             return;
         }
@@ -1190,6 +1232,7 @@ fn build_quick_tile(icon_name: &str, title: &str, subtitle: &str) -> (gtk4::Box,
         .label(subtitle)
         .halign(gtk4::Align::Start)
         .xalign(0.0)
+        .width_chars(0)
         .ellipsize(gtk4::pango::EllipsizeMode::End)
         .css_classes(["cc-tile-sub"])
         .build();

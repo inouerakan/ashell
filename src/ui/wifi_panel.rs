@@ -9,10 +9,12 @@ use gtk4::pango::EllipsizeMode;
 use gtk4::prelude::*;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
+use crate::anim::{AnimBox, AnimationsConfig, StaggerController};
+use crate::config::BarPosition;
 use crate::wifi::{WifiCommand, WifiEvent, WifiHandle, WifiNetwork, WifiStatus};
 
-const REVEAL_DURATION_MS: u32 = 220;
 const PASSWORD_REVEAL_MS: u32 = 180;
+const DEFERRED_CLEAR_SECS: u32 = 3;
 const CARD_WIDTH: i32 = 360;
 
 pub fn signal_icon_name(signal: u8) -> &'static str {
@@ -42,7 +44,7 @@ struct OpenPassword {
 
 struct WifiPanelInner {
     window: gtk4::ApplicationWindow,
-    revealer: gtk4::Revealer,
+    anim_box: AnimBox,
     card: gtk4::Box,
     meta_label: gtk4::Label,
     radio_btn: gtk4::Button,
@@ -52,6 +54,9 @@ struct WifiPanelInner {
     list_scroll: gtk4::ScrolledWindow,
     list_box: gtk4::Box,
     empty_label: gtk4::Label,
+    stagger: StaggerController,
+    anim_cfg: AnimationsConfig,
+    stagger_pending: bool,
     status: WifiStatus,
     networks: Vec<WifiNetwork>,
     connecting_ssid: Option<String>,
@@ -60,6 +65,7 @@ struct WifiPanelInner {
     current_gen: std::sync::Arc<std::sync::atomic::AtomicU64>,
     active_gen: u64,
     auto_rescan_on_open: bool,
+    cleanup_source: Option<glib::SourceId>,
     is_open: bool,
     on_open_changed: Rc<dyn Fn(bool)>,
 }
@@ -78,7 +84,7 @@ impl WifiPanel {
         let card = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .width_request(CARD_WIDTH)
-            .css_classes(["dropdown-card", "wifi-panel"])
+            .css_classes(["dropdown-card", "wifi-panel", "anim-managed"])
             .build();
 
         let header = gtk4::Box::builder()
@@ -186,23 +192,20 @@ impl WifiPanel {
         card.append(&list_scroll);
         card.append(&empty_label);
 
-        let revealer = gtk4::Revealer::builder()
-            .transition_type(gtk4::RevealerTransitionType::SlideDown)
-            .transition_duration(REVEAL_DURATION_MS)
-            .reveal_child(false)
-            .hexpand(true)
-            .halign(gtk4::Align::End)
-            .valign(gtk4::Align::Start)
-            .margin_end(10)
-            .child(&card)
-            .build();
+        let anim_box = AnimBox::new();
+        anim_box.set_cache_on_open(false);
+        anim_box.set_hexpand(true);
+        anim_box.set_halign(gtk4::Align::End);
+        anim_box.set_valign(gtk4::Align::Start);
+        anim_box.set_margin_end(10);
+        anim_box.set_child(Some(&card));
 
         let backdrop = gtk4::Box::builder()
             .hexpand(true)
             .vexpand(true)
             .css_classes(["picker-backdrop"])
             .build();
-        backdrop.append(&revealer);
+        backdrop.append(&anim_box);
 
         let window = gtk4::ApplicationWindow::builder()
             .application(app)
@@ -224,7 +227,7 @@ impl WifiPanel {
 
         let inner = Rc::new(RefCell::new(WifiPanelInner {
             window: window.clone(),
-            revealer: revealer.clone(),
+            anim_box: anim_box.clone(),
             card: card.clone(),
             meta_label,
             radio_btn: radio_btn.clone(),
@@ -234,6 +237,9 @@ impl WifiPanel {
             list_scroll,
             list_box,
             empty_label,
+            stagger: StaggerController::new(),
+            anim_cfg: AnimationsConfig::default(),
+            stagger_pending: false,
             status: WifiStatus::default(),
             networks: Vec::new(),
             connecting_ssid: None,
@@ -242,6 +248,7 @@ impl WifiPanel {
             current_gen: std::sync::Arc::clone(&handle.current_gen),
             active_gen: 0,
             auto_rescan_on_open: false,
+            cleanup_source: None,
             is_open: false,
             on_open_changed: Rc::new(on_open_changed),
         }));
@@ -249,9 +256,10 @@ impl WifiPanel {
         let panel = Self { inner };
         panel.render_hero();
 
-        // Release row widgets and hide overlay only after the SlideDown exit finishes.
+        // Hide overlay immediately once exit spring settles; defer freeing network row
+        // widgets by 3s so rapid open/close toggles avoid synchronous widget destruction spikes.
         let inner_weak = Rc::downgrade(&panel.inner);
-        revealer.connect_child_revealed_notify(move |rev| {
+        anim_box.set_on_closed(move || {
             let Some(inner) = inner_weak.upgrade() else {
                 return;
             };
@@ -259,10 +267,25 @@ impl WifiPanel {
                 let Ok(mut guard) = inner.try_borrow_mut() else {
                     return;
                 };
-                if rev.is_child_revealed() || guard.is_open {
+                if guard.is_open {
                     return;
                 }
-                clear_network_widgets(&mut guard);
+                guard.stagger.cancel();
+                if let Some(prev) = guard.cleanup_source.take() {
+                    prev.remove();
+                }
+                let weak_clear = Rc::downgrade(&inner);
+                let src = glib::timeout_add_seconds_local_once(DEFERRED_CLEAR_SECS, move || {
+                    if let Some(rc) = weak_clear.upgrade()
+                        && let Ok(mut g) = rc.try_borrow_mut()
+                    {
+                        g.cleanup_source = None;
+                        if !g.is_open {
+                            clear_network_widgets(&mut g);
+                        }
+                    }
+                });
+                guard.cleanup_source = Some(src);
                 guard.window.clone()
             };
             window.set_keyboard_mode(KeyboardMode::None);
@@ -328,37 +351,46 @@ impl WifiPanel {
     }
 
     pub fn apply_config(&self, config: &crate::config::Config) {
-        let (revealer, card, list_scroll) = {
+        let (anim_box, card, list_scroll) = {
             let mut guard = self.inner.borrow_mut();
             guard.auto_rescan_on_open = config.wifi.auto_rescan_on_open;
+            guard.anim_cfg = config.animations.clone();
             (
-                guard.revealer.clone(),
+                guard.anim_box.clone(),
                 guard.card.clone(),
                 guard.list_scroll.clone(),
             )
         };
-        crate::ui::apply_overlay_layout(
-            &revealer,
+        let panel_anim = config.animations.resolve_panel(
+            "wifi",
+            config.bar.position == BarPosition::Bottom,
+            0.85,
+        );
+        crate::ui::apply_anim_overlay_layout(
+            &anim_box,
             &card,
             config.bar.position,
             config.wifi.panel_width,
-            config.animations.effective_reveal_ms(),
+            panel_anim,
         );
         crate::ui::set_fixed_scroll_height(&list_scroll, config.wifi.list_height);
     }
 
     pub fn open(&self, _bar_height: i32) {
-        let (window, revealer, card, should_scan, auto_rescan, on_open_changed) = {
+        let (window, anim_box, should_scan, auto_rescan, on_open_changed) = {
             let mut inner = self.inner.borrow_mut();
             if inner.is_open {
                 return;
             }
             inner.is_open = true;
+            inner.stagger_pending = true;
             inner.error_label.set_visible(false);
+            if let Some(src) = inner.cleanup_source.take() {
+                src.remove();
+            }
             (
                 inner.window.clone(),
-                inner.revealer.clone(),
-                inner.card.clone(),
+                inner.anim_box.clone(),
                 inner.status.radio_enabled,
                 inner.auto_rescan_on_open,
                 Rc::clone(&inner.on_open_changed),
@@ -366,7 +398,7 @@ impl WifiPanel {
         };
 
         // Exclusive zone = 0 already positions this overlay flush beneath the top bar.
-        revealer.set_margin_top(0);
+        anim_box.set_margin_top(0);
         window.set_keyboard_mode(KeyboardMode::OnDemand);
         window.set_visible(true);
         on_open_changed(true);
@@ -377,48 +409,31 @@ impl WifiPanel {
         } else {
             self.render_networks();
         }
-
-        let inner_weak = Rc::downgrade(&self.inner);
-        glib::idle_add_local_once(move || {
-            let Some(inner) = inner_weak.upgrade() else {
-                return;
-            };
-            if inner.borrow().is_open {
-                card.add_css_class("open");
-                revealer.set_reveal_child(true);
-            }
-        });
+        anim_box.open();
     }
 
     pub fn close(&self) {
-        let (window, revealer, card, on_open_changed, was_revealed) = {
+        let (window, anim_box, stagger, on_open_changed) = {
             let mut inner = self.inner.borrow_mut();
             if !inner.is_open {
                 return;
             }
             inner.is_open = false;
+            inner.stagger_pending = false;
             inner.current_gen.fetch_add(1, Ordering::Relaxed);
             inner.open_password = None;
-            let was_revealed = inner.revealer.is_child_revealed();
-            if !was_revealed {
-                clear_network_widgets(&mut inner);
-            }
             (
                 inner.window.clone(),
-                inner.revealer.clone(),
-                inner.card.clone(),
+                inner.anim_box.clone(),
+                inner.stagger.clone(),
                 Rc::clone(&inner.on_open_changed),
-                was_revealed,
             )
         };
 
+        stagger.cancel();
+        window.set_keyboard_mode(KeyboardMode::None);
         on_open_changed(false);
-        card.remove_css_class("open");
-        revealer.set_reveal_child(false);
-        if !was_revealed {
-            window.set_keyboard_mode(KeyboardMode::None);
-            window.set_visible(false);
-        }
+        anim_box.close();
     }
 
     pub fn handle_event(&self, event: WifiEvent) {
@@ -590,6 +605,7 @@ impl WifiPanel {
                 .label(&ssid)
                 .halign(gtk4::Align::Start)
                 .xalign(0.0)
+                .width_chars(0)
                 .ellipsize(EllipsizeMode::End)
                 .css_classes(["wifi-hero-ssid"])
                 .build();
@@ -605,6 +621,7 @@ impl WifiPanel {
                 .label(parts.join(" • "))
                 .halign(gtk4::Align::Start)
                 .xalign(0.0)
+                .width_chars(0)
                 .ellipsize(EllipsizeMode::End)
                 .css_classes(["wifi-hero-sub"])
                 .build();
@@ -724,9 +741,15 @@ impl WifiPanel {
         inner.list_scroll.set_visible(true);
 
         let connecting_ssid = inner.connecting_ssid.clone();
+        let should_stagger = inner.stagger_pending;
+        inner.stagger_pending = false;
+        let stagger_ctrl = inner.stagger.clone();
+        let anim_cfg = inner.anim_cfg.clone();
+        let item_anim = anim_cfg.resolve_stagger_item();
         let mut restored_password: Option<OpenPassword> = None;
+        let mut staggered_boxes: Vec<AnimBox> = Vec::new();
 
-        for net in candidates {
+        for (idx, net) in candidates.into_iter().enumerate() {
             let is_connecting = connecting_ssid.as_deref() == Some(net.ssid.as_str());
             let (row_widget, maybe_pw) = self.build_network_row(
                 &net,
@@ -736,10 +759,28 @@ impl WifiPanel {
             if let Some(pw) = maybe_pw {
                 restored_password = Some(pw);
             }
-            inner.list_box.append(&row_widget);
+            if should_stagger && idx < anim_cfg.stagger.max_items {
+                let ab = AnimBox::new();
+                ab.set_panel_anim(item_anim.clone());
+                ab.set_child(Some(&row_widget));
+                inner.list_box.append(&ab);
+                staggered_boxes.push(ab);
+            } else {
+                inner.list_box.append(&row_widget);
+            }
         }
 
         inner.open_password = restored_password;
+        drop(inner);
+
+        if !staggered_boxes.is_empty() {
+            stagger_ctrl.reveal(
+                &staggered_boxes,
+                &anim_cfg.stagger,
+                anim_cfg.enabled,
+                anim_cfg.reduce_motion,
+            );
+        }
     }
 
     fn build_network_row(
@@ -793,6 +834,7 @@ impl WifiPanel {
             .hexpand(true)
             .halign(gtk4::Align::Start)
             .xalign(0.0)
+            .width_chars(0)
             .ellipsize(EllipsizeMode::End)
             .css_classes(["wifi-row-ssid"])
             .build();
@@ -812,6 +854,7 @@ impl WifiPanel {
             .hexpand(true)
             .halign(gtk4::Align::Start)
             .xalign(0.0)
+            .width_chars(0)
             .ellipsize(EllipsizeMode::End)
             .css_classes(["wifi-row-meta"])
             .build();

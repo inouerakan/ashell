@@ -160,7 +160,39 @@
   },
   "animations": {
     "enabled": true,
-    "reveal_duration_ms": 220
+    "reduce_motion": false,
+    "speed_multiplier": 1.0,
+    "reveal_duration_ms": 220,
+    "spring_presets": {
+      "bento": { "damping_ratio": 0.78, "stiffness": 620.0, "epsilon": 0.0005 },
+      "snappy": { "damping_ratio": 0.85, "stiffness": 800.0, "epsilon": 0.0005 },
+      "bouncy": { "damping_ratio": 0.65, "stiffness": 560.0, "epsilon": 0.0005 },
+      "silky": { "damping_ratio": 1.0, "stiffness": 420.0, "epsilon": 0.0005 }
+    },
+    "workspace_indicator": {
+      "enabled": true,
+      "spring": "snappy",
+      "stretch": 0.16
+    },
+    "stagger": {
+      "enabled": true,
+      "delay_ms": 22,
+      "max_items": 8
+    },
+    "panels": {
+      "default": {
+        "open": { "kind": "spring-drop", "spring": "bento" },
+        "close": { "kind": "spring-drop", "spring": "snappy" }
+      },
+      "wifi": {
+        "open": { "kind": "hinge-3d", "spring": "bento" },
+        "close": { "kind": "shader", "shader": "genie-up.glsl", "duration_ms": 220 }
+      },
+      "launcher": {
+        "open": { "kind": "pop-origin", "spring": "bouncy", "from_scale": 0.9 },
+        "close": { "kind": "shader", "shader": "pixel-dissolve.glsl", "duration_ms": 200 }
+      }
+    }
   },
   "custom_modules": []
 }

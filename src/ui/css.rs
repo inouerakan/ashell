@@ -9,7 +9,7 @@ use crate::config::{BarPosition, Config};
 
 const DEFAULT_CSS: &str = include_str!("../../style.css");
 
-/// Dynamic CSS provider layered just above `style.css` (`PRIORITY_USER + 1`)
+/// Dynamic CSS provider layered above preset & base `style.css` (`PRIORITY_USER + 2`)
 /// so theme colors, fonts, radii, opacities, and bar spacing hot-reload live from `config.json`.
 #[derive(Clone)]
 pub struct ThemeCss {
@@ -31,7 +31,7 @@ impl ThemeCss {
             gtk4::style_context_add_provider_for_display(
                 &display,
                 &provider,
-                gtk4::STYLE_PROVIDER_PRIORITY_USER + 1,
+                gtk4::STYLE_PROVIDER_PRIORITY_USER + 2,
             );
         }
 
@@ -43,6 +43,46 @@ impl ThemeCss {
     pub fn apply(&self, config: &Config) {
         let css = build_theme_override_css(config);
         self.provider.load_from_string(&css);
+    }
+}
+
+/// Optional preset stylesheet layer (`PRIORITY_USER + 1`), sitting cleanly between the
+/// base `style.css` (`PRIORITY_USER`) and user `config.json` overrides (`PRIORITY_USER + 2`).
+#[derive(Clone)]
+pub struct PresetCss {
+    provider: gtk4::CssProvider,
+}
+
+impl PresetCss {
+    pub fn new() -> Self {
+        let provider = gtk4::CssProvider::new();
+        provider.connect_parsing_error(|_provider, section, err| {
+            eprintln!(
+                "ashell: preset CSS error at line {}: {}",
+                section.start_location().lines() + 1,
+                err
+            );
+        });
+
+        if let Some(display) = gdk::Display::default() {
+            gtk4::style_context_add_provider_for_display(
+                &display,
+                &provider,
+                gtk4::STYLE_PROVIDER_PRIORITY_USER + 1,
+            );
+        }
+
+        Self { provider }
+    }
+
+    pub fn apply(&self, css: Option<&str>) {
+        self.provider.load_from_string(css.unwrap_or(""));
+    }
+}
+
+impl Default for PresetCss {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

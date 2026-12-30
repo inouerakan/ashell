@@ -134,6 +134,20 @@ button.wallpaper-trigger.active:hover {
   padding: 3px;
 }
 
+sliding-indicator,
+.sliding-indicator {
+  color: @accent_sky;
+}
+
+.workspaces.has-sliding-indicator button.workspace.focused,
+.workspaces.has-sliding-indicator button.workspace.focused:hover {
+  background-color: transparent;
+}
+
+.workspaces.has-sliding-indicator button.workspace.active:not(.focused) {
+  background-color: alpha(@accent_sky, 0.42);
+}
+
 button.workspace {
   all: unset;
   min-width: 26px;
@@ -308,6 +322,13 @@ button.wifi-trigger.active:hover {
   transform: translateY(0);
 }
 
+.dropdown-card.anim-managed,
+.dropdown-card.bottom.anim-managed {
+  opacity: 1;
+  transform: none;
+  transition: none;
+}
+
 .picker-header {
   margin-bottom: 12px;
 }
@@ -370,6 +391,11 @@ button.folder-chip.selected {
 
 button.folder-chip.selected:hover {
   background-color: @accent_sky_hover;
+}
+
+.picker-folders.has-sliding-indicator button.folder-chip.selected,
+.picker-folders.has-sliding-indicator button.folder-chip.selected:hover {
+  background-color: transparent;
 }
 
 .folder-chip-name {
@@ -1519,4 +1545,88 @@ button.notif-dnd.on {
   font-weight: 600;
   color: @ink_muted;
   font-feature-settings: "tnum";
+}
+
+/* =========================================================
+   Declarative DSL Widgets (BentoCard, mini-media, dll.)
+   ========================================================= */
+.bento-card {
+  background-color: @bg_surface;
+  border: 1px solid @border_hairline;
+  border-radius: 20px;
+  padding: 12px 14px;
+  box-shadow: 0 8px 20px rgba(28, 27, 31, 0.08);
+}
+
+.bento-card.accent-subtle {
+  background-color: @bg_surface;
+}
+
+.bento-card.accent-sky {
+  background-color: @accent_sky;
+}
+
+.bento-card.accent-sage {
+  background-color: @accent_sage;
+}
+
+.bento-card.accent-butter {
+  background-color: @accent_butter;
+}
+
+.bento-card.accent-peach {
+  background-color: @accent_peach;
+}
+
+.bento-card.accent-coral {
+  background-color: @accent_coral;
+}
+
+.bento-card.accent-lavender {
+  background-color: @accent_lavender;
+}
+
+.bento-title {
+  color: @ink_primary;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.bento-sub {
+  color: @ink_secondary;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.mini-album-art {
+  border-radius: 12px;
+  background-color: @bg_subtle;
+}
+
+button.circle-btn {
+  all: unset;
+  min-width: 30px;
+  min-height: 30px;
+  border-radius: 9999px;
+  background-color: @bg_elevated;
+  color: @ink_primary;
+}
+
+button.circle-btn:hover {
+  background-color: @bg_subtle;
+}
+
+button.pill-cta {
+  all: unset;
+  min-width: 36px;
+  min-height: 30px;
+  padding: 0 12px;
+  border-radius: 9999px;
+  background-color: @accent_butter;
+  color: @ink_primary;
+  font-weight: 700;
+}
+
+button.pill-cta:hover {
+  background-color: @accent_butter_hov;
 }

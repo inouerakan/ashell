@@ -16,7 +16,7 @@ pub use state::WallpaperState;
 #[derive(Debug)]
 pub enum PickerCommand {
     UpdateConfig(WallpaperConfig),
-    RefreshFolders,
+    RefreshFolders { generation: u64 },
     LoadFolder { generation: u64, folder: PathBuf },
     ApplyWallpaper { path: PathBuf, report_error: bool },
 }
@@ -24,6 +24,7 @@ pub enum PickerCommand {
 #[derive(Debug)]
 pub enum PickerEvent {
     FoldersLoaded {
+        generation: u64,
         pictures_dir: Option<PathBuf>,
         folders: Vec<WallpaperFolder>,
     },
@@ -88,7 +89,10 @@ fn run_worker(
                 PickerCommand::UpdateConfig(new_cfg) => {
                     config = new_cfg;
                 }
-                PickerCommand::RefreshFolders => {
+                PickerCommand::RefreshFolders { generation } => {
+                    if current_gen.load(Ordering::Relaxed) != generation {
+                        continue;
+                    }
                     let pics = config
                         .resolved_pictures_dir()
                         .or_else(scanner::pictures_dir);
@@ -96,8 +100,12 @@ fn run_worker(
                         .as_deref()
                         .map(|root| scanner::scan_folders(root, &config.exclude_folders))
                         .unwrap_or_default();
+                    if current_gen.load(Ordering::Relaxed) != generation {
+                        continue;
+                    }
                     if ev_tx
                         .send_blocking(PickerEvent::FoldersLoaded {
+                            generation,
                             pictures_dir: pics,
                             folders,
                         })
