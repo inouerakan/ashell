@@ -79,7 +79,7 @@ pub fn is_supported_image(path: &Path) -> bool {
         .is_some_and(|ext| IMAGE_EXTENSIONS.iter().any(|allowed| ext.eq_ignore_ascii_case(allowed)))
 }
 
-pub fn scan_folders(root: &Path) -> Vec<WallpaperFolder> {
+pub fn scan_folders(root: &Path, exclude_folders: &[String]) -> Vec<WallpaperFolder> {
     let Ok(read_dir) = fs::read_dir(root) else {
         return Vec::new();
     };
@@ -98,6 +98,12 @@ pub fn scan_folders(root: &Path) -> Vec<WallpaperFolder> {
         }
 
         if file_type.is_dir() || (file_type.is_symlink() && path.is_dir()) {
+            if exclude_folders
+                .iter()
+                .any(|ex| ex.eq_ignore_ascii_case(&name))
+            {
+                continue;
+            }
             let image_count = count_images(&path);
             folders.push(WallpaperFolder {
                 name,
@@ -292,12 +298,16 @@ mod tests {
         fs::write(root.join("anime/b.jpg"), b"fake").unwrap();
         fs::write(root.join("note.txt"), b"hello").unwrap();
 
-        let folders = scan_folders(&root);
+        let folders = scan_folders(&root, &[]);
         assert_eq!(folders.len(), 2);
         assert_eq!(folders[0].name, "anime");
         assert_eq!(folders[0].image_count, 2);
         assert_eq!(folders[1].name, "Zelda");
         assert_eq!(folders[1].image_count, 1);
+
+        let filtered = scan_folders(&root, &["zelda".to_owned()]);
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].name, "anime");
 
         let zelda_images = scan_images(&root.join("Zelda"));
         assert_eq!(zelda_images.len(), 1);
@@ -312,7 +322,7 @@ mod tests {
         fs::create_dir_all(root.join("Wallpapers")).unwrap();
         fs::write(root.join("hero.jpg"), b"fake").unwrap();
 
-        let folders = scan_folders(&root);
+        let folders = scan_folders(&root, &[]);
         assert_eq!(folders.len(), 2);
         assert_eq!(folders[0].path, root);
         assert_eq!(folders[0].image_count, 1);

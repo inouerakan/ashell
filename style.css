@@ -1,187 +1,347 @@
-window.ashell-window {
+/* =========================================================
+   ashell Design Tokens — Soft Pastel Bento
+   Referensi: docs/DESIGN.md & docs/references/ui-style-reference.png
+   ========================================================= */
+
+/* Surfaces (Permukaan) */
+@define-color bg_surface        #F9F5F8;  /* Kartu utama, bar background, container dropdown */
+@define-color bg_elevated       #FFFFFF;  /* Badge dalam, inner icon chip, active input */
+@define-color bg_subtle         #F2EEF1;  /* Tombol ikon bulat, track pil, item netral */
+@define-color bg_muted          #E5E3E8;  /* Kartu netral sekunder, hover state halus */
+@define-color border_hairline   rgba(28, 27, 31, 0.08);
+@define-color border_strong     rgba(28, 27, 31, 0.14);
+
+/* Typography (Teks & Ikon) */
+@define-color ink_primary       #1C1B1F;  /* Teks utama, jam, judul aktif, ikon utama */
+@define-color ink_secondary     #6B6970;  /* Subjudul, frekuensi Wi-Fi, tanggal, metadata */
+@define-color ink_muted         #9D9BA2;  /* Label non-aktif, placeholder, disabled */
+
+/* Functional Pastel Accents */
+@define-color accent_sky        #B3D7E4;  /* Primary active: workspace aktif, tab aktif */
+@define-color accent_sky_hover  #A3CCDC;
+@define-color accent_sage       #C2D6AE;  /* Success/ON: toggle aktif, sinyal kuat */
+@define-color accent_sage_hover #B3CA9C;
+@define-color accent_butter     #E5DA8A;  /* Highlight/Trigger aktif, CTA utama */
+@define-color accent_butter_hov #DBD07A;
+@define-color accent_peach      #F0BEA7;  /* Secondary warm indicator */
+@define-color accent_coral      #F2999B;  /* Alert dot, disconnect, error */
+@define-color accent_lavender   #C5B8DE;  /* Tag tambahan / badge khusus */
+
+/* Base windows */
+window.ashell-window,
+window.ashell-picker-window,
+window.ashell-wifi-window,
+window.ashell-clipboard-window,
+window.ashell-screenshot-window,
+window.ashell-control-center-window,
+window.ashell-bluetooth-window,
+window.ashell-session-window,
+window.ashell-launcher-window,
+window.ashell-notifications-window,
+window.ashell-toast-window,
+window.ashell-osd-window {
   background-color: transparent;
-  color: #e4e7f1;
-  font-family: "Inter", "Noto Sans", system-ui, sans-serif;
+  color: @ink_primary;
+  font-family: "Inter", "Plus Jakarta Sans", "Noto Sans", sans-serif;
   font-size: 13px;
   font-weight: 500;
 }
 
+/* Shared circular icon button */
+button.icon-btn {
+  all: unset;
+  min-width: 28px;
+  min-height: 28px;
+  border-radius: 9999px;
+  background-color: @bg_subtle;
+  color: @ink_primary;
+  transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+button.icon-btn:hover {
+  background-color: @bg_muted;
+}
+
+/* =========================================================
+   Status Bar
+   ========================================================= */
 .bar {
-  background-color: rgba(18, 20, 28, 0.88);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-  min-height: 32px;
+  background-color: @bg_surface;
+  padding: 2px 10px;
+  border-bottom: none;
+}
+
+.bar.bottom {
+  border-bottom: none;
+  border-top: 1px solid @border_hairline;
+}
+
+.bar.compact {
+  padding: 1px 10px;
+}
+
+.bar.compact button.icon-btn {
+  min-width: 24px;
+  min-height: 24px;
+}
+
+.bar.compact .workspaces {
+  padding: 2px;
+}
+
+.bar.compact button.workspace {
+  min-width: 22px;
+  min-height: 20px;
+  padding: 0 7px;
+  font-size: 12px;
+}
+
+.bar.compact .window-title {
+  padding: 2px 10px;
+  font-size: 11px;
+}
+
+.bar.compact .clock-pill {
   padding: 2px 10px;
 }
 
-/* Kiri: Trigger Wallpaper + Workspaces */
+.bar.compact .clock-time {
+  font-size: 12px;
+}
+
+/* Kiri: Wallpaper Trigger + Workspace Pill Strip */
 .bar-left {
-  padding: 2px 0;
+  padding: 0;
 }
 
 button.wallpaper-trigger {
-  all: unset;
-  min-width: 26px;
-  min-height: 22px;
-  padding: 0 6px;
   margin-right: 8px;
-  border-radius: 6px;
-  color: rgba(228, 231, 241, 0.78);
-  background-color: rgba(255, 255, 255, 0.05);
-  transition: background-color 140ms ease, color 140ms ease;
-}
-
-button.wallpaper-trigger:hover {
-  background-color: rgba(255, 255, 255, 0.12);
-  color: #e4e7f1;
 }
 
 button.wallpaper-trigger.active {
-  background-color: #7aa2f7;
-  color: #10131a;
+  background-color: @accent_butter;
+  color: @ink_primary;
+}
+
+button.wallpaper-trigger.active:hover {
+  background-color: @accent_butter_hov;
 }
 
 .workspaces {
-  padding: 0;
+  background-color: @bg_subtle;
+  border-radius: 9999px;
+  padding: 3px;
 }
 
 button.workspace {
   all: unset;
-  min-width: 24px;
+  min-width: 26px;
   min-height: 22px;
-  padding: 0 8px;
-  margin-right: 4px;
-  border-radius: 6px;
-  color: rgba(228, 231, 241, 0.55);
+  padding: 0 9px;
+  margin-right: 2px;
+  border-radius: 9999px;
   background-color: transparent;
-  transition: background-color 140ms ease, color 140ms ease;
+  color: @ink_secondary;
+  font-size: 13px;
+  font-weight: 500;
+  font-feature-settings: "tnum";
+  transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+button.workspace:last-child {
+  margin-right: 0;
 }
 
 button.workspace:hover {
-  background-color: rgba(255, 255, 255, 0.08);
-  color: rgba(228, 231, 241, 0.9);
+  background-color: @bg_muted;
+  color: @ink_primary;
 }
 
 button.workspace.occupied {
-  color: rgba(228, 231, 241, 0.82);
+  color: @ink_primary;
+  font-weight: 600;
 }
 
 button.workspace.active {
-  background-color: rgba(122, 162, 247, 0.22);
-  color: #dbe6ff;
+  background-color: alpha(@accent_sky, 0.65);
+  color: @ink_primary;
+  font-weight: 600;
 }
 
 button.workspace.focused {
-  background-color: #7aa2f7;
-  color: #10131a;
+  background-color: @accent_sky;
+  color: @ink_primary;
   font-weight: 700;
 }
 
+button.workspace.focused:hover {
+  background-color: @accent_sky_hover;
+}
+
 button.workspace.urgent {
-  background-color: #f7768e;
-  color: #10131a;
+  background-color: @accent_coral;
+  color: @ink_primary;
   font-weight: 700;
 }
 
 /* Tengah: Active Window Title */
 .window-title {
-  padding: 2px 12px;
-  border-radius: 6px;
-  background-color: rgba(255, 255, 255, 0.05);
-  color: rgba(228, 231, 241, 0.92);
+  background-color: @bg_subtle;
+  color: @ink_primary;
+  border-radius: 9999px;
+  padding: 4px 14px;
+  font-size: 12px;
   font-weight: 500;
 }
 
-/* Kanan: Clock & Date */
-.clock {
-  padding: 2px 10px;
-  border-radius: 6px;
-  background-color: rgba(255, 255, 255, 0.05);
+/* Kanan: Screenshot + Clipboard + Wi-Fi Trigger + Clock & Date Pill */
+.bar-right {
+  padding: 0;
+}
+
+button.bar-right-btn {
+  margin-right: 6px;
+}
+
+button.screenshot-trigger.active,
+button.clipboard-trigger.active {
+  background-color: @accent_butter;
+  color: @ink_primary;
+}
+
+button.screenshot-trigger.active:hover,
+button.clipboard-trigger.active:hover {
+  background-color: @accent_butter_hov;
+}
+
+.wifi-trigger-wrap {
+  margin-right: 8px;
+}
+
+button.wifi-trigger.disabled {
+  color: @ink_muted;
+}
+
+button.wifi-trigger.active {
+  background-color: @accent_butter;
+  color: @ink_primary;
+}
+
+button.wifi-trigger.active:hover {
+  background-color: @accent_butter_hov;
+}
+
+.wifi-dot {
+  border-radius: 9999px;
+  border: 1.5px solid @bg_surface;
+}
+
+.wifi-dot.connected {
+  background-color: @accent_sage;
+}
+
+.wifi-dot.disconnected {
+  background-color: @accent_coral;
+}
+
+.clock-pill {
+  background-color: @bg_subtle;
+  border-radius: 9999px;
+  padding: 4px 12px;
   font-feature-settings: "tnum";
 }
 
 .clock-date {
-  color: rgba(228, 231, 241, 0.65);
+  color: @ink_secondary;
+  font-size: 11px;
+  font-weight: 500;
   margin-right: 8px;
-  font-weight: 400;
 }
 
 .clock-time {
-  color: #e4e7f1;
-  font-weight: 600;
-}
-
-/* Overlay Wallpaper Picker */
-window.ashell-picker-window {
-  background-color: transparent;
-  color: #e4e7f1;
-  font-family: "Inter", "Noto Sans", system-ui, sans-serif;
+  color: @ink_primary;
   font-size: 13px;
+  font-weight: 700;
 }
 
+/* =========================================================
+   Shared Dropdown Card & Wallpaper Picker
+   ========================================================= */
 .picker-backdrop {
   background-color: transparent;
 }
 
-.picker-card {
-  background-color: rgba(18, 20, 28, 0.94);
-  border: 1px solid rgba(255, 255, 255, 0.1);
+.dropdown-card {
+  background-color: @bg_surface;
+  border: 1px solid @border_strong;
   border-top: none;
-  border-radius: 0 0 14px 14px;
-  padding: 12px 14px 14px 14px;
-  margin-bottom: 24px;
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+  border-radius: 0 0 24px 24px;
+  padding: 16px;
+  margin-top: 0;
+  margin-left: 12px;
+  margin-right: 12px;
+  margin-bottom: 12px;
   opacity: 0;
-  transform: translateY(-10px) scale(0.985);
-  transition: opacity 260ms cubic-bezier(0.22, 1, 0.36, 1),
-    transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  transform: translateY(-6px);
+  transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.picker-card.open {
+.dropdown-card.open {
   opacity: 1;
-  transform: translateY(0) scale(1);
+  transform: translateY(0);
+}
+
+.dropdown-card.bottom {
+  border-top: 1px solid @border_strong;
+  border-bottom: none;
+  border-radius: 24px 24px 0 0;
+  margin-top: 12px;
+  margin-bottom: 0;
+  transform: translateY(6px);
+}
+
+.dropdown-card.bottom.open {
+  opacity: 1;
+  transform: translateY(0);
 }
 
 .picker-header {
-  margin-bottom: 10px;
+  margin-bottom: 12px;
 }
 
 .picker-title {
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 700;
-  color: #e4e7f1;
+  color: @ink_primary;
 }
 
 .picker-meta {
   font-size: 12px;
-  color: rgba(228, 231, 241, 0.55);
+  font-weight: 500;
+  color: @ink_secondary;
 }
 
 button.picker-close {
-  all: unset;
-  min-width: 24px;
-  min-height: 24px;
-  border-radius: 6px;
-  color: rgba(228, 231, 241, 0.65);
-  transition: background-color 140ms ease, color 140ms ease;
-}
-
-button.picker-close:hover {
-  background-color: rgba(255, 255, 255, 0.1);
-  color: #e4e7f1;
+  min-width: 34px;
+  min-height: 34px;
 }
 
 .picker-error {
   margin-bottom: 10px;
-  padding: 6px 10px;
-  border-radius: 8px;
-  background-color: rgba(247, 118, 142, 0.16);
-  border: 1px solid rgba(247, 118, 142, 0.35);
-  color: #ffb3c1;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background-color: alpha(@accent_coral, 0.22);
+  border: 1px solid @accent_coral;
+  color: @ink_primary;
   font-size: 12px;
+  font-weight: 500;
 }
 
 .picker-folders-scroll {
-  margin-bottom: 10px;
+  margin-bottom: 12px;
 }
 
 .picker-folders {
@@ -190,32 +350,43 @@ button.picker-close:hover {
 
 button.folder-chip {
   all: unset;
-  padding: 5px 11px;
-  border-radius: 8px;
-  background-color: rgba(255, 255, 255, 0.06);
-  color: rgba(228, 231, 241, 0.78);
-  transition: background-color 140ms ease, color 140ms ease;
+  padding: 6px 13px;
+  border-radius: 9999px;
+  background-color: @bg_subtle;
+  color: @ink_secondary;
+  transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 button.folder-chip:hover {
-  background-color: rgba(255, 255, 255, 0.12);
-  color: #e4e7f1;
+  background-color: @bg_muted;
+  color: @ink_primary;
 }
 
 button.folder-chip.selected {
-  background-color: #7aa2f7;
-  color: #10131a;
+  background-color: @accent_sky;
+  color: @ink_primary;
+}
+
+button.folder-chip.selected:hover {
+  background-color: @accent_sky_hover;
 }
 
 .folder-chip-name {
-  font-weight: 600;
   font-size: 12px;
+  font-weight: 600;
 }
 
 .folder-chip-count {
   font-size: 11px;
-  opacity: 0.68;
+  font-weight: 500;
   font-feature-settings: "tnum";
+  color: @ink_secondary;
+}
+
+button.folder-chip.selected .folder-chip-count {
+  color: @ink_primary;
+  opacity: 0.72;
 }
 
 .picker-scroll scrollbar,
@@ -227,51 +398,1125 @@ button.folder-chip.selected {
 .picker-folders-scroll scrollbar slider {
   min-width: 5px;
   min-height: 5px;
-  border-radius: 999px;
-  background-color: rgba(255, 255, 255, 0.18);
+  border-radius: 9999px;
+  background-color: @border_strong;
 }
 
 .picker-scroll scrollbar slider:hover,
 .picker-folders-scroll scrollbar slider:hover {
-  background-color: rgba(255, 255, 255, 0.32);
+  background-color: @ink_muted;
 }
 
 .wallpaper-grid {
-  padding: 2px;
+  padding: 2px 2px 6px 2px;
 }
 
 button.wallpaper-tile {
   all: unset;
-  padding: 4px;
-  border-radius: 10px;
+  padding: 5px;
+  border-radius: 16px;
   border: 2px solid transparent;
-  background-color: rgba(255, 255, 255, 0.03);
-  transition: background-color 140ms ease, border-color 140ms ease, transform 140ms ease;
+  background-color: @bg_subtle;
+  transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 button.wallpaper-tile:hover {
-  background-color: rgba(255, 255, 255, 0.08);
-  border-color: rgba(255, 255, 255, 0.18);
+  background-color: @bg_muted;
+  border-color: @border_strong;
 }
 
 button.wallpaper-tile.active {
-  border-color: #7aa2f7;
-  background-color: rgba(122, 162, 247, 0.14);
+  border-color: @accent_sky;
+  background-color: alpha(@accent_sky, 0.25);
 }
 
 .wallpaper-thumb-wrap {
-  border-radius: 7px;
-  background-color: rgba(255, 255, 255, 0.05);
+  border-radius: 11px;
+  background-color: @bg_muted;
+}
+
+.wallpaper-active-badge {
+  background-color: @accent_butter;
+  color: @ink_primary;
+  border-radius: 9999px;
+  padding: 2px 8px;
+  font-size: 10px;
+  font-weight: 700;
 }
 
 .wallpaper-name {
   font-size: 11px;
-  color: rgba(228, 231, 241, 0.78);
-  padding: 0 2px;
+  font-weight: 500;
+  color: @ink_secondary;
+  padding: 0 3px;
+}
+
+button.wallpaper-tile.active .wallpaper-name {
+  color: @ink_primary;
+  font-weight: 600;
 }
 
 .picker-empty {
   padding: 36px 16px;
-  color: rgba(228, 231, 241, 0.55);
+  color: @ink_muted;
   font-size: 13px;
+  font-weight: 500;
+}
+
+/* =========================================================
+   Wi-Fi Dropdown Panel (Soft Pastel Bento)
+   ========================================================= */
+.wifi-header {
+  margin-bottom: 12px;
+}
+
+.wifi-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: @ink_primary;
+}
+
+.wifi-meta {
+  font-size: 11px;
+  font-weight: 500;
+  color: @ink_secondary;
+  font-feature-settings: "tnum";
+}
+
+button.wifi-toggle {
+  all: unset;
+  min-width: 44px;
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: 9999px;
+  font-size: 11px;
+  font-weight: 700;
+  color: @ink_primary;
+  transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+button.wifi-toggle.on {
+  background-color: @accent_sage;
+}
+
+button.wifi-toggle.on:hover {
+  background-color: @accent_sage_hover;
+}
+
+button.wifi-toggle.off {
+  background-color: @bg_muted;
+  color: @ink_secondary;
+}
+
+button.wifi-toggle.off:hover {
+  color: @ink_primary;
+}
+
+button.wifi-icon-btn {
+  min-width: 34px;
+  min-height: 34px;
+}
+
+.wifi-error {
+  margin-bottom: 10px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background-color: alpha(@accent_coral, 0.22);
+  border: 1px solid @accent_coral;
+  color: @ink_primary;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.wifi-hero {
+  background-color: @bg_subtle;
+  border-radius: 16px;
+  padding: 10px 12px;
+  min-height: 36px;
+  margin-bottom: 10px;
+  transition: background-color 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.wifi-hero.connected {
+  background-color: @accent_sky;
+}
+
+.wifi-hero-icon-chip {
+  min-width: 36px;
+  min-height: 36px;
+  border-radius: 9999px;
+  background-color: @bg_elevated;
+  color: @ink_primary;
+}
+
+.wifi-hero-ssid {
+  font-size: 13px;
+  font-weight: 700;
+  color: @ink_primary;
+}
+
+.wifi-hero-sub {
+  font-size: 11px;
+  font-weight: 500;
+  color: @ink_secondary;
+  font-feature-settings: "tnum";
+}
+
+button.wifi-disconnect-btn {
+  all: unset;
+  padding: 6px 12px;
+  border-radius: 9999px;
+  background-color: @bg_elevated;
+  color: @ink_primary;
+  font-size: 12px;
+  font-weight: 600;
+  transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+button.wifi-disconnect-btn:hover {
+  background-color: @accent_coral;
+  color: @ink_primary;
+}
+
+button.wifi-hero-forget-btn {
+  all: unset;
+  min-width: 30px;
+  min-height: 30px;
+  border-radius: 9999px;
+  background-color: @bg_elevated;
+  color: @ink_secondary;
+  transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+button.wifi-hero-forget-btn:hover {
+  background-color: @accent_coral;
+  color: @ink_primary;
+}
+
+button.wifi-forget-btn {
+  all: unset;
+  min-width: 32px;
+  min-height: 32px;
+  border-radius: 9999px;
+  background-color: @bg_subtle;
+  color: @ink_secondary;
+  transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+button.wifi-forget-btn:hover {
+  background-color: @accent_coral;
+  color: @ink_primary;
+}
+
+.wifi-scroll scrollbar {
+  background-color: transparent;
+}
+
+.wifi-scroll scrollbar slider {
+  min-width: 5px;
+  border-radius: 9999px;
+  background-color: @border_strong;
+}
+
+.wifi-scroll scrollbar slider:hover {
+  background-color: @ink_muted;
+}
+
+.wifi-list {
+  padding-bottom: 2px;
+}
+
+.wifi-row {
+  padding: 10px 12px;
+  min-height: 36px;
+  border-radius: 16px;
+  background-color: @bg_subtle;
+  transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.wifi-row:hover {
+  background-color: @bg_muted;
+}
+
+.wifi-row.connecting {
+  background-color: alpha(@accent_sky, 0.45);
+}
+
+.wifi-signal-chip {
+  min-width: 36px;
+  min-height: 36px;
+  border-radius: 9999px;
+  background-color: @bg_elevated;
+  color: @ink_primary;
+}
+
+.wifi-row-ssid {
+  font-size: 13px;
+  font-weight: 600;
+  color: @ink_primary;
+}
+
+.wifi-row-meta {
+  font-size: 11px;
+  font-weight: 500;
+  color: @ink_secondary;
+  font-feature-settings: "tnum";
+}
+
+.wifi-saved-badge {
+  background-color: @accent_sage;
+  color: @ink_primary;
+  border-radius: 9999px;
+  padding: 2px 9px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.wifi-lock-icon {
+  color: @ink_secondary;
+  margin-right: 4px;
+}
+
+.wifi-password-box {
+  padding: 6px 4px 2px 4px;
+}
+
+entry.wifi-password-entry {
+  background-color: @bg_elevated;
+  color: @ink_primary;
+  border: 1px solid @border_hairline;
+  border-radius: 12px;
+  padding: 6px 10px;
+  min-height: 32px;
+  font-size: 12px;
+  outline: none;
+  box-shadow: none;
+}
+
+entry.wifi-password-entry:focus-within {
+  border-color: @border_strong;
+  outline: none;
+  box-shadow: none;
+}
+
+button.wifi-connect-btn {
+  all: unset;
+  padding: 0 14px;
+  min-height: 34px;
+  border-radius: 9999px;
+  background-color: @accent_butter;
+  color: @ink_primary;
+  font-size: 12px;
+  font-weight: 700;
+  transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+button.wifi-connect-btn:hover {
+  background-color: @accent_butter_hov;
+}
+
+.wifi-empty {
+  padding: 24px 12px;
+  color: @ink_muted;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+/* =========================================================
+   Clipboard Dropdown Panel (Soft Pastel Bento)
+   ========================================================= */
+.clipboard-header {
+  margin-bottom: 10px;
+}
+
+.clipboard-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: @ink_primary;
+}
+
+.clipboard-meta {
+  font-size: 11px;
+  font-weight: 500;
+  color: @ink_secondary;
+  font-feature-settings: "tnum";
+}
+
+button.clipboard-icon-btn {
+  min-width: 34px;
+  min-height: 34px;
+}
+
+.clipboard-error {
+  margin-bottom: 10px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background-color: alpha(@accent_coral, 0.22);
+  border: 1px solid @accent_coral;
+  color: @ink_primary;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+entry.clipboard-search {
+  background-color: @bg_elevated;
+  color: @ink_primary;
+  border: 1px solid @border_hairline;
+  border-radius: 12px;
+  padding: 4px 10px;
+  min-height: 34px;
+  margin-bottom: 12px;
+  font-size: 12px;
+  outline: none;
+  box-shadow: none;
+}
+
+entry.clipboard-search:focus-within,
+entry.clipboard-search:focus,
+entry.clipboard-search text:focus {
+  border-color: @border_strong;
+  outline: none;
+  outline-width: 0;
+  box-shadow: none;
+}
+
+.clipboard-scroll scrollbar {
+  background-color: transparent;
+}
+
+.clipboard-scroll scrollbar slider {
+  min-width: 5px;
+  border-radius: 9999px;
+  background-color: @border_strong;
+}
+
+.clipboard-scroll scrollbar slider:hover {
+  background-color: @ink_muted;
+}
+
+.clipboard-list {
+  padding-bottom: 2px;
+}
+
+.clipboard-row {
+  background-color: @bg_subtle;
+  border-radius: 16px;
+  padding: 6px 8px 6px 6px;
+  transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.clipboard-row:hover {
+  background-color: @bg_muted;
+}
+
+.clipboard-copy-btn {
+  padding: 6px 8px;
+  border-radius: 12px;
+}
+
+.clipboard-icon-chip {
+  min-width: 30px;
+  min-height: 30px;
+  border-radius: 9999px;
+  background-color: @bg_elevated;
+  color: @ink_primary;
+}
+
+.clipboard-thumb-wrap {
+  min-width: 72px;
+  min-height: 46px;
+  border-radius: 10px;
+  background-color: @bg_muted;
+}
+
+.clipboard-preview {
+  font-size: 12px;
+  font-weight: 600;
+  color: @ink_primary;
+}
+
+.clipboard-item-meta {
+  font-size: 11px;
+  font-weight: 500;
+  color: @ink_secondary;
+  font-feature-settings: "tnum";
+}
+
+button.clipboard-delete-btn {
+  all: unset;
+  min-width: 28px;
+  min-height: 28px;
+  border-radius: 9999px;
+  color: @ink_secondary;
+  transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+button.clipboard-delete-btn:hover {
+  background-color: @accent_coral;
+  color: @ink_primary;
+}
+
+.clipboard-empty {
+  padding: 28px 12px;
+  color: @ink_muted;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+/* =========================================================
+   Screenshot Dropdown Panel (Soft Pastel Bento)
+   ========================================================= */
+.screenshot-header {
+  margin-bottom: 12px;
+}
+
+.screenshot-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: @ink_primary;
+}
+
+.screenshot-meta {
+  font-size: 11px;
+  font-weight: 500;
+  color: @ink_secondary;
+}
+
+button.screenshot-close {
+  min-width: 34px;
+  min-height: 34px;
+}
+
+.screenshot-option {
+  padding: 10px 12px;
+  min-height: 36px;
+  border-radius: 16px;
+  background-color: @bg_subtle;
+  transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.screenshot-option:hover {
+  background-color: @bg_muted;
+}
+
+.screenshot-icon-chip {
+  min-width: 36px;
+  min-height: 36px;
+  border-radius: 9999px;
+  color: @ink_primary;
+}
+
+.screenshot-icon-chip.area {
+  background-color: @accent_sky;
+}
+
+.screenshot-icon-chip.window {
+  background-color: @accent_sage;
+}
+
+.screenshot-icon-chip.screen {
+  background-color: @accent_peach;
+}
+
+.screenshot-option-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: @ink_primary;
+}
+
+.screenshot-option-desc {
+  font-size: 11px;
+  font-weight: 500;
+  color: @ink_secondary;
+}
+
+/* =========================================================
+   Status Bar Extensions: Tray, Notifications, Quick Settings, Custom
+   ========================================================= */
+.tray-box {
+  margin-right: 6px;
+}
+
+button.tray-btn {
+  min-width: 26px;
+  min-height: 26px;
+}
+
+popover.tray-popover > contents {
+  background-color: @bg_surface;
+  border: 1px solid @border_strong;
+  border-radius: 14px;
+  padding: 6px;
+}
+
+button.tray-menu-item {
+  all: unset;
+  padding: 6px 10px;
+  border-radius: 10px;
+  color: @ink_primary;
+  font-size: 12px;
+  font-weight: 500;
+  transition: background-color 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+button.tray-menu-item:hover {
+  background-color: @bg_muted;
+}
+
+button.tray-menu-item:disabled {
+  color: @ink_muted;
+}
+
+.notif-trigger-wrap {
+  margin-right: 6px;
+}
+
+button.notif-trigger.active,
+button.bluetooth-trigger.active,
+button.power-trigger.active {
+  background-color: @accent_butter;
+  color: @ink_primary;
+}
+
+button.notif-trigger.dnd {
+  background-color: alpha(@accent_lavender, 0.65);
+}
+
+.notif-dot {
+  border-radius: 9999px;
+  background-color: @accent_coral;
+  border: 1.5px solid @bg_surface;
+}
+
+.quick-settings-pill {
+  background-color: @bg_subtle;
+  color: @ink_primary;
+  border-radius: 9999px;
+  padding: 4px 11px;
+  margin-right: 8px;
+  transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.quick-settings-pill:hover {
+  background-color: @bg_muted;
+}
+
+.quick-settings-pill.active {
+  background-color: @accent_butter;
+}
+
+.quick-settings-pill.active:hover {
+  background-color: @accent_butter_hov;
+}
+
+.bar.compact .quick-settings-pill {
+  padding: 2px 9px;
+}
+
+.battery-chip {
+  font-feature-settings: "tnum";
+}
+
+.battery-pct {
+  font-size: 11px;
+  font-weight: 700;
+  color: @ink_primary;
+}
+
+.battery-chip.charging {
+  color: @ink_primary;
+}
+
+.battery-chip.low .battery-pct {
+  color: @accent_coral;
+}
+
+.custom-modules-left {
+  margin-left: 8px;
+}
+
+.custom-modules-right {
+  margin-right: 6px;
+}
+
+.custom-module {
+  background-color: @bg_subtle;
+  color: @ink_primary;
+  border-radius: 9999px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.custom-module:hover {
+  background-color: @bg_muted;
+}
+
+/* =========================================================
+   OSD Pill (Volume / Mic / Brightness)
+   ========================================================= */
+.osd-pill {
+  background-color: @bg_surface;
+  border: 1px solid @border_strong;
+  border-radius: 20px;
+  padding: 10px 14px;
+}
+
+.osd-icon-chip {
+  min-width: 30px;
+  min-height: 30px;
+  border-radius: 9999px;
+  background-color: @accent_sky;
+  color: @ink_primary;
+}
+
+.osd-pill.brightness .osd-icon-chip {
+  background-color: @accent_butter;
+}
+
+.osd-pill.mic .osd-icon-chip {
+  background-color: @accent_sage;
+}
+
+.osd-pill.muted .osd-icon-chip {
+  background-color: @accent_coral;
+}
+
+.osd-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: @ink_primary;
+}
+
+.osd-value {
+  font-size: 11px;
+  font-weight: 600;
+  color: @ink_secondary;
+  font-feature-settings: "tnum";
+}
+
+progressbar.osd-bar trough {
+  min-height: 6px;
+  border-radius: 9999px;
+  background-color: @bg_muted;
+}
+
+progressbar.osd-bar progress {
+  min-height: 6px;
+  border-radius: 9999px;
+  background-color: @accent_sky;
+}
+
+.osd-pill.brightness progressbar.osd-bar progress {
+  background-color: @accent_butter;
+}
+
+.osd-pill.mic progressbar.osd-bar progress {
+  background-color: @accent_sage;
+}
+
+.osd-pill.muted progressbar.osd-bar progress {
+  background-color: @accent_coral;
+}
+
+/* =========================================================
+   Control Center (Soft Pastel Bento)
+   ========================================================= */
+.cc-header {
+  margin-bottom: 2px;
+}
+
+.cc-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: @ink_primary;
+}
+
+button.cc-header-btn {
+  min-width: 32px;
+  min-height: 32px;
+}
+
+.cc-tile {
+  background-color: @bg_subtle;
+  border-radius: 16px;
+  padding: 10px 10px;
+  transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cc-tile:hover {
+  background-color: @bg_muted;
+}
+
+.cc-tile.active {
+  background-color: @accent_sky;
+}
+
+.cc-tile.active:hover {
+  background-color: @accent_sky_hover;
+}
+
+.cc-tile-chip {
+  min-width: 34px;
+  min-height: 34px;
+  border-radius: 9999px;
+  background-color: @bg_elevated;
+  color: @ink_primary;
+}
+
+.cc-tile-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: @ink_primary;
+}
+
+.cc-tile-sub {
+  font-size: 11px;
+  font-weight: 500;
+  color: @ink_secondary;
+}
+
+.cc-tile-chevron {
+  color: @ink_secondary;
+}
+
+.cc-section {
+  background-color: @bg_subtle;
+  border-radius: 16px;
+  padding: 10px 12px;
+}
+
+.cc-icon-chip {
+  min-width: 32px;
+  min-height: 32px;
+  border-radius: 9999px;
+  background-color: @bg_elevated;
+  color: @ink_primary;
+}
+
+button.cc-slider-btn {
+  min-width: 30px;
+  min-height: 30px;
+  background-color: @bg_elevated;
+}
+
+button.cc-slider-btn.muted {
+  background-color: @accent_coral;
+}
+
+scale.cc-slider trough {
+  min-height: 6px;
+  border-radius: 9999px;
+  background-color: @bg_muted;
+}
+
+scale.cc-slider highlight {
+  min-height: 6px;
+  border-radius: 9999px;
+  background-color: @accent_sky;
+}
+
+scale.cc-slider slider {
+  min-width: 14px;
+  min-height: 14px;
+  border-radius: 9999px;
+  background-color: @bg_elevated;
+  border: 1.5px solid @border_strong;
+}
+
+.cc-slider-val {
+  font-size: 11px;
+  font-weight: 600;
+  color: @ink_secondary;
+  font-feature-settings: "tnum";
+}
+
+.cc-sinks-row {
+  padding-top: 2px;
+}
+
+button.cc-sink-chip {
+  all: unset;
+  padding: 4px 10px;
+  border-radius: 9999px;
+  background-color: @bg_elevated;
+  color: @ink_secondary;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+button.cc-sink-chip.active {
+  background-color: @accent_sage;
+  color: @ink_primary;
+}
+
+.cc-bat-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: @ink_primary;
+  font-feature-settings: "tnum";
+}
+
+.cc-bat-sub {
+  font-size: 11px;
+  font-weight: 500;
+  color: @ink_secondary;
+}
+
+button.cc-profile-btn {
+  all: unset;
+  padding: 6px 8px;
+  border-radius: 9999px;
+  background-color: @bg_elevated;
+  color: @ink_secondary;
+  font-size: 11px;
+  font-weight: 600;
+  transition: background-color 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+button.cc-profile-btn:hover {
+  background-color: @bg_muted;
+  color: @ink_primary;
+}
+
+button.cc-profile-btn.active {
+  background-color: @accent_sage;
+  color: @ink_primary;
+}
+
+.cc-media-card {
+  background-color: alpha(@accent_lavender, 0.35);
+  border-radius: 16px;
+  padding: 10px 12px;
+}
+
+.cc-media-player {
+  font-size: 10px;
+  font-weight: 700;
+  color: @ink_secondary;
+}
+
+.cc-media-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: @ink_primary;
+}
+
+.cc-media-artist {
+  font-size: 11px;
+  font-weight: 500;
+  color: @ink_secondary;
+}
+
+button.cc-media-btn {
+  min-width: 30px;
+  min-height: 30px;
+  background-color: @bg_elevated;
+}
+
+button.cc-media-play {
+  background-color: @accent_butter;
+}
+
+/* =========================================================
+   Bluetooth & Session Panels
+   ========================================================= */
+.bt-row.connected {
+  background-color: alpha(@accent_sky, 0.38);
+}
+
+.session-icon-chip {
+  min-width: 36px;
+  min-height: 36px;
+  border-radius: 9999px;
+  color: @ink_primary;
+}
+
+.session-icon-chip.lock {
+  background-color: @accent_sky;
+}
+
+.session-icon-chip.suspend {
+  background-color: @accent_lavender;
+}
+
+.session-icon-chip.logout {
+  background-color: @accent_butter;
+}
+
+.session-icon-chip.reboot {
+  background-color: @accent_peach;
+}
+
+.session-icon-chip.shutdown {
+  background-color: @accent_coral;
+}
+
+.session-option.confirming {
+  background-color: alpha(@accent_coral, 0.35);
+}
+
+/* =========================================================
+   App Launcher (Soft Pastel Bento)
+   ========================================================= */
+.launcher-search-row {
+  background-color: @bg_elevated;
+  border: 1px solid @border_hairline;
+  border-radius: 14px;
+  padding: 4px 10px;
+}
+
+.launcher-search-icon {
+  color: @ink_secondary;
+}
+
+entry.launcher-search {
+  background-color: transparent;
+  border: none;
+  outline: none;
+  box-shadow: none;
+  color: @ink_primary;
+  font-size: 14px;
+  font-weight: 500;
+  min-height: 34px;
+}
+
+entry.launcher-search:focus,
+entry.launcher-search:focus-within,
+entry.launcher-search text:focus {
+  outline: none;
+  box-shadow: none;
+}
+
+.launcher-meta {
+  font-size: 11px;
+  font-weight: 600;
+  color: @ink_muted;
+  font-feature-settings: "tnum";
+}
+
+.launcher-row {
+  padding: 8px 10px;
+  border-radius: 14px;
+  background-color: @bg_subtle;
+  transition: background-color 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.launcher-row:hover {
+  background-color: @bg_muted;
+}
+
+.launcher-row.selected {
+  background-color: @accent_sky;
+}
+
+.launcher-icon-chip {
+  min-width: 36px;
+  min-height: 36px;
+  border-radius: 12px;
+  background-color: @bg_elevated;
+}
+
+.launcher-app-name {
+  font-size: 13px;
+  font-weight: 700;
+  color: @ink_primary;
+}
+
+.launcher-app-desc {
+  font-size: 11px;
+  font-weight: 500;
+  color: @ink_secondary;
+}
+
+/* =========================================================
+   Notifications (Toast & Notification Center)
+   ========================================================= */
+.toast-card {
+  background-color: @bg_surface;
+  border: 1px solid @border_strong;
+  border-radius: 18px;
+  padding: 12px 14px;
+}
+
+.toast-card.critical,
+.notif-row.critical {
+  border: 1px solid @accent_coral;
+  background-color: alpha(@accent_coral, 0.2);
+}
+
+.toast-app {
+  font-size: 11px;
+  font-weight: 700;
+  color: @ink_secondary;
+}
+
+.toast-summary {
+  font-size: 13px;
+  font-weight: 700;
+  color: @ink_primary;
+}
+
+.toast-body {
+  font-size: 12px;
+  font-weight: 500;
+  color: @ink_secondary;
+}
+
+button.toast-close {
+  min-width: 24px;
+  min-height: 24px;
+}
+
+.toast-actions {
+  margin-top: 4px;
+}
+
+button.toast-action-btn {
+  all: unset;
+  padding: 4px 10px;
+  border-radius: 9999px;
+  background-color: @accent_sky;
+  color: @ink_primary;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+button.toast-action-btn:hover {
+  background-color: @accent_sky_hover;
+}
+
+button.notif-dnd {
+  all: unset;
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: 9999px;
+  background-color: @bg_muted;
+  color: @ink_secondary;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+button.notif-dnd.on {
+  background-color: @accent_lavender;
+  color: @ink_primary;
+}
+
+.notif-row {
+  background-color: @bg_subtle;
+  border-radius: 16px;
+  padding: 10px 12px;
+}
+
+.notif-age {
+  font-size: 10px;
+  font-weight: 600;
+  color: @ink_muted;
+  font-feature-settings: "tnum";
 }

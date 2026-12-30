@@ -9,11 +9,13 @@ use std::thread;
 
 use async_channel::{Receiver, Sender};
 
+use crate::config::WallpaperConfig;
 pub use scanner::{WallpaperEntry, WallpaperFolder};
 pub use state::WallpaperState;
 
 #[derive(Debug)]
 pub enum PickerCommand {
+    UpdateConfig(WallpaperConfig),
     RefreshFolders,
     LoadFolder { generation: u64, folder: PathBuf },
     ApplyWallpaper { path: PathBuf, report_error: bool },
@@ -48,7 +50,7 @@ pub struct WorkerHandle {
     pub current_gen: Arc<AtomicU64>,
 }
 
-pub fn spawn_worker() -> (WorkerHandle, Receiver<PickerEvent>) {
+pub fn spawn_worker(initial_config: WallpaperConfig) -> (WorkerHandle, Receiver<PickerEvent>) {
     let (cmd_tx, cmd_rx) = async_channel::unbounded();
     let (ev_tx, ev_rx) = async_channel::unbounded();
     let current_gen = Arc::new(AtomicU64::new(0));
@@ -56,7 +58,7 @@ pub fn spawn_worker() -> (WorkerHandle, Receiver<PickerEvent>) {
 
     let result = thread::Builder::new()
         .name("wallpaper-worker".into())
-        .spawn(move || run_worker(cmd_rx, ev_tx, worker_gen));
+        .spawn(move || run_worker(cmd_rx, ev_tx, worker_gen, initial_config));
 
     if let Err(err) = result {
         eprintln!("ashell: failed to spawn wallpaper worker: {err}");
@@ -75,6 +77,7 @@ fn run_worker(
     cmd_rx: Receiver<PickerCommand>,
     ev_tx: Sender<PickerEvent>,
     current_gen: Arc<AtomicU64>,
+    mut config: WallpaperConfig,
 ) {
     let cache_root = scanner::cache_dir();
 
@@ -82,11 +85,16 @@ fn run_worker(
         let mut pending = Some(cmd);
         while let Some(current_cmd) = pending.take() {
             match current_cmd {
+                PickerCommand::UpdateConfig(new_cfg) => {
+                    config = new_cfg;
+                }
                 PickerCommand::RefreshFolders => {
-                    let pics = scanner::pictures_dir();
+                    let pics = config
+                        .resolved_pictures_dir()
+                        .or_else(scanner::pictures_dir);
                     let folders = pics
                         .as_deref()
-                        .map(scanner::scan_folders)
+                        .map(|root| scanner::scan_folders(root, &config.exclude_folders))
                         .unwrap_or_default();
                     if ev_tx
                         .send_blocking(PickerEvent::FoldersLoaded {
@@ -176,7 +184,12 @@ fn run_worker(
                     }
                 }
                 PickerCommand::ApplyWallpaper { path, report_error } => {
-                    match backend::apply_wallpaper(&path) {
+                    match backend::apply_wallpaper(
+                        &path,
+                        &config.transition_type,
+                        config.transition_duration,
+                        config.transition_fps,
+                    ) {
                         Ok(()) => {
                             if ev_tx
                                 .send_blocking(PickerEvent::WallpaperApplied { path })
