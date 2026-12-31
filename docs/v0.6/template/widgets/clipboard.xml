@@ -20,38 +20,48 @@
   <bind key="Escape" action="overlay.close()" />
 
   <box orientation="vertical" class="panel-surface" spacing="12" width="380">
-    <PanelHeader title="Clipboard" subtitle="{{ clipboard.items | len }} item">
-      <button class="pill-btn danger" if="clipboard.items | len > 0" on:click="clipboard.clear()">
-        <label text="Hapus Semua" />
+    <PanelHeader title="Clipboard" subtitle="{{ clipboard.items | len }} items">
+      <button class="circle-btn danger-hover"
+              tooltip="Hapus semua"
+              if="(clipboard.items | len) &gt; 0"
+              on:click="clipboard.clear()">
+        <icon name="edit-copy-symbolic" size="15" />
       </button>
     </PanelHeader>
 
-    <entry class="search-input"
-           autofocus="true"
-           placeholder="Cari riwayat salinan..."
-           text="{{ clipboard.query }}"
-           on:change="clipboard.set_query($value)"
-           on:escape="overlay.close()" />
+    <box class="search-box" spacing="8" valign="center">
+      <icon name="system-search-symbolic" size="14" class="search-icon" valign="center" />
+      <entry class="search-entry"
+             hexpand="true"
+             autofocus="true"
+             placeholder="Cari riwayat clipboard..."
+             text="{{ clipboard.query }}"
+             on:change="clipboard.set_query($value)"
+             on:escape="overlay.close()" />
+    </box>
 
-    <if test="clipboard.items | len == 0">
+    <if test="(clipboard.items | len) == 0">
       <label class="empty-state" text="Riwayat clipboard kosong" halign="center" />
     </if>
 
-    <if test="clipboard.items | len > 0">
-      <scroll max-height="340">
-        <list each="entry in clipboard.items" key="entry.id" item-height="60">
+    <if test="(clipboard.items | len) &gt; 0">
+      <scroll max-height="360">
+        <list each="entry in clipboard.items" key="entry.id" item-height="66">
           <box spacing="8" class="row-item" valign="center">
             <button hexpand="true" on:click="clipboard.copy(entry.id)">
               <box spacing="10" valign="center">
                 <image if="entry.is_image" src="{{ entry.image_path }}" width="72" height="46" fit="cover" class="clip-thumb" />
-                <box if="!entry.is_image" class="circle-btn chip" halign="center" valign="center" hexpand="false" vexpand="false">
-                  <icon name="edit-copy-symbolic" size="14" hexpand="true" vexpand="true" halign="center" valign="center" />
+                <box if="!entry.is_image" class="clip-icon-chip" halign="center" valign="center" hexpand="false" vexpand="false">
+                  <icon name="edit-copy-symbolic" size="15" hexpand="true" vexpand="true" halign="center" valign="center" />
                 </box>
-                <label text="{{ entry.preview | truncate(64) }}" class="row-title" hexpand="true" halign="start" ellipsize="end" />
+                <box orientation="vertical" spacing="2" hexpand="true" valign="center">
+                  <label text="{{ entry.title | truncate(42) }}" class="row-title" halign="start" ellipsize="end" />
+                  <label text="{{ entry.meta }}" class="bento-sub" halign="start" ellipsize="end" />
+                </box>
               </box>
             </button>
-            <button class="circle-btn chip danger" on:click="clipboard.delete(entry.id)">
-              <icon name="user-trash-symbolic" size="13" />
+            <button class="row-close-btn" halign="center" valign="center" hexpand="false" vexpand="false" width="22" height="22" tooltip="Hapus item" on:click="clipboard.delete(entry.id)">
+              <icon name="window-close-symbolic" size="10" />
             </button>
           </box>
         </list>

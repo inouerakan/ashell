@@ -221,14 +221,19 @@ impl OsdController {
     }
 }
 
+const TOAST_EXIT_MS: u64 = 320;
+
 struct ToastRecord {
     id: u32,
     notif: Notification,
+    exiting: bool,
     timer: Option<glib::SourceId>,
+    exit_timer: Option<glib::SourceId>,
 }
 
-/// Headless toast queue publishing `notifications.toasts` to [`StateBus`] so `widgets/toast.xml`
-/// handles all presentation, animations, and dismissal.
+/// Headless toast queue publishing `notifications.toasts` and `notifications.active_count`
+/// to [`StateBus`], keeping dismissed toasts briefly in an `exiting` phase so `anim-out`
+/// and per-card exit transitions play smoothly before the widget tree is torn down.
 #[derive(Clone)]
 pub struct ToastController {
     bus: StateBus,
@@ -254,7 +259,7 @@ impl ToastController {
     }
 
     pub fn push(&self, notif: &Notification) {
-        self.remove(notif.id);
+        self.remove_immediate(notif.id);
         let default_ms = *self.default_timeout_ms.borrow();
         let timeout_ms = if notif.urgency >= 2 {
             0
@@ -282,7 +287,9 @@ impl ToastController {
             g.push_front(ToastRecord {
                 id: notif.id,
                 notif: notif.clone(),
+                exiting: false,
                 timer,
+                exit_timer: None,
             });
             let mut dropped = Vec::new();
             while g.len() > self.max_visible {
@@ -296,11 +303,41 @@ impl ToastController {
             if let Some(t) = old.timer.take() {
                 t.remove();
             }
+            if let Some(t) = old.exit_timer.take() {
+                t.remove();
+            }
         }
         self.publish();
     }
 
     pub fn remove(&self, id: u32) {
+        let should_publish = {
+            let mut g = self.toasts.borrow_mut();
+            let Some(rec) = g.iter_mut().find(|t| t.id == id) else {
+                return;
+            };
+            if rec.exiting {
+                return;
+            }
+            rec.exiting = true;
+            if let Some(t) = rec.timer.take() {
+                t.remove();
+            }
+            let this = self.clone();
+            rec.exit_timer = Some(glib::timeout_add_local_once(
+                Duration::from_millis(TOAST_EXIT_MS),
+                move || {
+                    this.remove_immediate(id);
+                },
+            ));
+            true
+        };
+        if should_publish {
+            self.publish();
+        }
+    }
+
+    fn remove_immediate(&self, id: u32) {
         let removed = {
             let mut g = self.toasts.borrow_mut();
             let pos = g.iter().position(|t| t.id == id);
@@ -310,18 +347,21 @@ impl ToastController {
             if let Some(t) = rec.timer.take() {
                 t.remove();
             }
+            if let Some(t) = rec.exit_timer.take() {
+                t.remove();
+            }
             self.publish();
         }
     }
 
     fn publish(&self) {
-        let items: Vec<Notification> = self
+        let items: Vec<(Notification, bool)> = self
             .toasts
             .borrow()
             .iter()
-            .map(|r| r.notif.clone())
+            .map(|r| (r.notif.clone(), r.exiting))
             .collect();
-        crate::engine::bridge::publish_toasts(&self.bus, &items);
+        crate::engine::bridge::publish_toasts_with_state(&self.bus, &items);
     }
 }
 
@@ -367,5 +407,66 @@ mod tests {
 
         ticker_for_shutdown.shutdown();
         assert!(!ticker_for_shutdown.is_scheduled());
+    }
+
+    #[test]
+    fn toast_controller_keeps_exiting_toast_before_removal() {
+        let ctx = glib::MainContext::default();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let _guard = loop {
+            match ctx.acquire() {
+                Ok(g) => break g,
+                Err(_) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(e) => panic!("acquire main context: {e}"),
+            }
+        };
+
+        let bus = StateBus::new();
+        let ctrl = ToastController::new(bus.clone(), 5000);
+        let mk = |id: u32| Notification {
+            id,
+            app_name: "test".to_owned(),
+            app_icon: String::new(),
+            summary: format!("Toast {id}"),
+            body: String::new(),
+            urgency: 1,
+            expire_timeout_ms: 0,
+            timestamp: 0,
+            actions: vec![],
+        };
+
+        ctrl.push(&mk(1));
+        ctrl.push(&mk(2));
+        assert_eq!(bus.get("notifications.active_count"), crate::engine::Value::Int(2));
+
+        ctrl.remove(1);
+        assert_eq!(bus.get("notifications.active_count"), crate::engine::Value::Int(1));
+        let list = bus.get("notifications.toasts");
+        let items = list.as_list().unwrap();
+        assert_eq!(items.len(), 2);
+        let t1 = items
+            .iter()
+            .find(|v| v.get_dotted("id") == Some(&crate::engine::Value::Int(1)))
+            .unwrap();
+        assert_eq!(t1.get_dotted("exiting"), Some(&crate::engine::Value::Bool(true)));
+
+        // Double dismiss is a no-op.
+        ctrl.remove(1);
+        assert_eq!(bus.get("notifications.active_count"), crate::engine::Value::Int(1));
+
+        // Dismissing the last toast drops active_count to 0 while keeping it for anim-out.
+        ctrl.remove(2);
+        assert_eq!(bus.get("notifications.active_count"), crate::engine::Value::Int(0));
+        assert_eq!(bus.get("notifications.toasts").as_list().unwrap().len(), 2);
+
+        // Drain the main context past TOAST_EXIT_MS to confirm cleanup.
+        let end = std::time::Instant::now() + Duration::from_millis(TOAST_EXIT_MS + 120);
+        while std::time::Instant::now() < end && !bus.get("notifications.toasts").as_list().unwrap().is_empty() {
+            let _ = ctx.iteration(false);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(bus.get("notifications.toasts").as_list().unwrap().is_empty());
     }
 }

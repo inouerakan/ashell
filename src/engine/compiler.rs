@@ -785,6 +785,7 @@ fn compile_window_instance(
         });
     }
 
+    let is_follow_bar = parse_bool_attr(el.static_attr("follow-bar"), false);
     let is_bar = exclusive && infer_bar_edge(el.static_attr("anchor")).is_some();
     if exclusive {
         window.auto_exclusive_zone_enable();
@@ -801,41 +802,58 @@ fn compile_window_instance(
             let win_bar = window.clone();
             window.connect_map(move |w| {
                 let thickness = if edge == "left" || edge == "right" {
-                    w.width().max(34)
+                    w.width()
                 } else {
-                    w.height().max(34)
+                    w.height()
                 };
-                super::bridge::publish_bar_geometry_for_output(
-                    &bus_bar,
-                    &out_bar,
-                    edge,
-                    thickness + extra_margin,
-                );
+                if thickness > 0 {
+                    super::bridge::publish_bar_geometry_for_output(
+                        &bus_bar,
+                        &out_bar,
+                        edge,
+                        thickness + extra_margin,
+                    );
+                }
             });
+            // Measure actual laid-out bar thickness across the first frames (handles CSS/font settle)
+            // and stop immediately once stable so idle CPU remains 0.0%.
             let bus_bar_tick = ctx.bus.clone();
             let out_bar_tick = output_name.to_owned();
-            glib::idle_add_local_once(move || {
-                if win_bar.is_mapped() {
-                    let thickness = if edge == "left" || edge == "right" {
-                        win_bar.width()
-                    } else {
-                        win_bar.height()
-                    };
-                    if thickness > 0 {
+            let last_thickness = Cell::new(0i32);
+            let stable_frames = Cell::new(0u8);
+            win_bar.add_tick_callback(move |w, _| {
+                if !w.is_mapped() {
+                    return glib::ControlFlow::Continue;
+                }
+                let thickness = if edge == "left" || edge == "right" {
+                    w.width()
+                } else {
+                    w.height()
+                };
+                if thickness > 0 {
+                    if last_thickness.replace(thickness) != thickness {
+                        stable_frames.set(0);
                         super::bridge::publish_bar_geometry_for_output(
                             &bus_bar_tick,
                             &out_bar_tick,
                             edge,
                             thickness + extra_margin,
                         );
+                    } else {
+                        let n = stable_frames.get().saturating_add(1);
+                        stable_frames.set(n);
+                        if n >= 3 {
+                            return glib::ControlFlow::Break;
+                        }
                     }
                 }
+                glib::ControlFlow::Continue
             });
         }
     } else {
-        // Full-screen click-outside overlay backdrops use `-1` so the surface spans `y = 0`
-        // (including behind the bar's exclusive zone) and `follow-bar` doesn't double-count `bar.size`.
-        window.set_exclusive_zone(if use_backdrop { -1 } else { 0 });
+        // Full-screen overlay backdrops AND `follow-bar` windows span from `y = 0` (`-1`)
+        // so adding `bar.size + bar-gap` never double-counts the bar's exclusive zone.
+        window.set_exclusive_zone(if use_backdrop || is_follow_bar { -1 } else { 0 });
     }
 
     // Attach `<bind key="..." action="...">` via `gtk4::EventControllerKey`.

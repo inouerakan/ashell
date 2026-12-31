@@ -19,9 +19,17 @@
         anim-out="shader('pop-burst.glsl', duration: 420ms)">
   <bind key="Escape" action="overlay.close()" />
 
-  <box orientation="vertical" class="panel-surface" spacing="12" width="360">
-    <PanelHeader title="Bluetooth" subtitle="{{ bluetooth.powered ? (bluetooth.discovering ? 'Memindai...' : (bluetooth.connected_count + ' terhubung')) : 'Nonaktif' }}">
-      <switch active="bluetooth.powered" on:toggle="bluetooth.toggle()" />
+  <box orientation="vertical" class="panel-surface" spacing="12" width="380">
+    <PanelHeader title="Bluetooth" subtitle="{{ bluetooth.powered ? ((bluetooth.devices | len) + ' perangkat' + (bluetooth.discovering ? ' • memindai...' : '')) : 'Nonaktif' }}">
+      <button class="toggle-pill"
+              class:active="bluetooth.powered"
+              tooltip="Toggle Bluetooth"
+              on:click="bluetooth.toggle()">
+        <label text="{{ bluetooth.powered ? 'ON' : 'OFF' }}" />
+      </button>
+      <button class="circle-btn" tooltip="Pindai ulang" if="bluetooth.powered" on:click="bluetooth.scan()">
+        <icon name="view-refresh-symbolic" size="15" />
+      </button>
     </PanelHeader>
 
     <if test="!bluetooth.available">
@@ -29,13 +37,44 @@
     </if>
 
     <if test="bluetooth.available &amp;&amp; bluetooth.powered">
-      <scroll max-height="256">
-        <list each="dev in bluetooth.devices" key="dev.address" item-height="54">
+      <if test="bluetooth.connected_count == 0">
+        <BentoCard>
+          <box spacing="10" valign="center">
+            <box class="icon-badge round" halign="center" valign="center" hexpand="false" vexpand="false">
+              <icon name="bluetooth-active-symbolic" size="16" hexpand="true" vexpand="true" halign="center" valign="center" />
+            </box>
+            <box orientation="vertical" spacing="1" hexpand="true">
+              <label text="Tidak terhubung" class="bento-title" halign="start" />
+              <label text="Pilih perangkat di bawah" class="bento-sub" halign="start" />
+            </box>
+          </box>
+        </BentoCard>
+      </if>
+
+      <if test="bluetooth.connected_count &gt; 0">
+        <BentoCard accent="sky">
+          <box spacing="10" valign="center">
+            <box class="icon-badge round" halign="center" valign="center" hexpand="false" vexpand="false">
+              <icon name="bluetooth-active-symbolic" size="16" hexpand="true" vexpand="true" halign="center" valign="center" />
+            </box>
+            <box orientation="vertical" spacing="1" hexpand="true">
+              <label text="{{ bluetooth.connected_name }}" class="bento-title" halign="start" ellipsize="end" />
+              <label text="Terhubung" class="bento-sub" halign="start" />
+            </box>
+            <button class="hero-action-btn" on:click="bluetooth.disconnect(bluetooth.connected_address)">
+              <label text="Disconnect" />
+            </button>
+          </box>
+        </BentoCard>
+      </if>
+
+      <scroll max-height="276">
+        <list each="dev in bluetooth.devices" key="dev.address" item-height="58">
           <button class="row-item"
                   class:bt-connected="dev.connected"
                   on:click="dev.connected ? bluetooth.disconnect(dev.address) : bluetooth.connect(dev.address)">
             <box spacing="10" valign="center">
-              <box class="icon-badge"
+              <box class="icon-badge round"
                    class:badge-sky="dev.connected"
                    halign="center" valign="center" hexpand="false" vexpand="false">
                 <icon name="{{ dev.icon | default('bluetooth-active-symbolic') }}" size="16" hexpand="true" vexpand="true" halign="center" valign="center" />
@@ -44,7 +83,7 @@
                 <label text="{{ dev.name }}" class="row-title" halign="start" ellipsize="end" />
                 <label text="{{ dev.connected ? 'Terhubung' : (dev.paired ? 'Tersimpan' : 'Tersedia') }}" class="bento-sub" halign="start" />
               </box>
-              <label if="dev.battery > 0" text="{{ dev.battery }}%" class="status-pill sage" />
+              <label if="dev.battery &gt; 0" text="{{ dev.battery }}%" class="status-pill sage" />
             </box>
           </button>
         </list>

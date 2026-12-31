@@ -18,38 +18,53 @@
         anim-out="shader('pop-burst.glsl', duration: 450ms)">
   <bind key="Escape" action="overlay.close()" />
 
-  <box orientation="vertical" class="panel-surface" spacing="12" width="720">
-    <PanelHeader title="Wallpaper" subtitle="{{ wallpaper.active_folder }}" />
+  <box orientation="vertical" class="panel-surface" spacing="12" width="740">
+    <box spacing="10" valign="center" class="panel-header">
+      <label text="Wallpaper" class="panel-header-title" halign="start" />
+      <label if="wallpaper.active_folder != ''"
+             text="{{ wallpaper.active_folder }} · {{ wallpaper.active_count }} gambar"
+             class="panel-header-inline-sub"
+             hexpand="true"
+             halign="start"
+             ellipsize="end" />
+      <box if="wallpaper.active_folder == ''" hexpand="true" />
+      <button class="circle-btn" tooltip="Tutup (Esc)" on:click="overlay.close()">
+        <icon name="window-close-symbolic" size="14" />
+      </button>
+    </box>
 
-    <overlay class="segmented-track">
-      <indicator target=".active" spring="bento" stretch="0.20" />
-      <box spacing="4">
-        <for each="folder in wallpaper.folders" key="folder.name">
-          <button class="segmented-pill"
-                  class:active="folder.active"
-                  on:click="wallpaper.set_folder(folder.name)">
+    <box spacing="8">
+      <for each="folder in wallpaper.folders" key="folder.name">
+        <button class="folder-chip"
+                class:active="folder.active"
+                on:click="wallpaper.set_folder(folder.name)">
+          <box spacing="6" valign="center">
             <label text="{{ folder.name }}" />
-          </button>
-        </for>
-      </box>
-    </overlay>
+            <label text="{{ folder.count }}" class="folder-count" />
+          </box>
+        </button>
+      </for>
+    </box>
 
-    <scroll max-height="440">
+    <scroll max-height="460">
       <grid columns="3" row-spacing="10" col-spacing="10" homogeneous="true">
         <for each="wp in wallpaper.items" key="wp.path">
           <button class="wp-tile"
                   class:active="wp.is_active"
                   tooltip="{{ wp.name }}"
                   on:click="wallpaper.apply(wp.path)">
-            <overlay>
-              <image class="wp-thumb" src="{{ wp.thumb_path }}" width="196" height="110" fit="cover" />
-              <label if="wp.is_active"
-                     text="Aktif"
-                     class="status-pill butter"
-                     halign="end"
-                     valign="start"
-                     margin="6" />
-            </overlay>
+            <box orientation="vertical" spacing="6">
+              <overlay>
+                <image class="wp-thumb" src="{{ wp.thumb_path }}" width="212" height="118" fit="cover" />
+                <label if="wp.is_active"
+                       text="Aktif"
+                       class="status-pill butter"
+                       halign="end"
+                       valign="start"
+                       margin="6" />
+              </overlay>
+              <label text="{{ wp.name }}" class="wp-name" halign="start" ellipsize="end" />
+            </box>
           </button>
         </for>
       </grid>

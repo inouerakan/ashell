@@ -21,7 +21,7 @@
   <bind key="Escape" action="overlay.close()" />
 
   <box orientation="vertical" class="panel-surface" spacing="12" width="380">
-    <PanelHeader title="Control Center" subtitle="{{ power.present ? power.summary : '' }}">
+    <PanelHeader title="Control Center">
       <button class="circle-btn" tooltip="Session" on:click="overlay.toggle('session', $output)">
         <icon name="system-shutdown-symbolic" size="15" />
       </button>
@@ -40,6 +40,7 @@
             <label text="Wi-Fi" class="bento-title" halign="start" />
             <label text="{{ wifi.connected ? wifi.ssid : 'Terputus' }}" class="bento-sub" halign="start" ellipsize="end" />
           </box>
+          <icon name="go-next-symbolic" size="14" class="tile-chevron" valign="center" />
         </box>
       </button>
 
@@ -53,34 +54,35 @@
           </box>
           <box orientation="vertical" spacing="1" hexpand="true">
             <label text="Bluetooth" class="bento-title" halign="start" />
-            <label text="{{ bluetooth.powered ? (bluetooth.connected_count + ' terhubung') : 'Mati' }}" class="bento-sub" halign="start" />
+            <label text="{{ bluetooth.powered ? (bluetooth.connected_count > 0 ? (bluetooth.connected_count + ' terhubung') : 'On') : 'Off' }}" class="bento-sub" halign="start" />
           </box>
+          <icon name="go-next-symbolic" size="14" class="tile-chevron" valign="center" />
         </box>
       </button>
     </grid>
 
     <!-- 2. Sliders -->
-    <BentoCard title="Suara &amp; Layar">
+    <BentoCard>
       <box orientation="vertical" spacing="10">
-        <box spacing="8" valign="center">
-          <button class="circle-btn chip" on:click="audio.toggle_mute()">
-            <icon name="{{ audio.icon }}" size="15" />
+        <box spacing="10" valign="center">
+          <button class="slider-icon-btn" halign="center" valign="center" hexpand="false" vexpand="false" width="26" height="26" on:click="audio.toggle_mute()">
+            <icon name="{{ audio.icon }}" size="16" />
           </button>
           <slider class="slider-volume" min="0" max="120" step="1" value="audio.volume" hexpand="true" on:change="audio.set_volume($value)" />
           <label class="slider-label" text="{{ audio.volume | round }}%" width="38" halign="end" />
         </box>
 
-        <box spacing="8" valign="center">
-          <button class="circle-btn chip" on:click="audio.toggle_mic_mute()">
-            <icon name="{{ audio.mic_muted ? 'microphone-sensitivity-muted-symbolic' : 'audio-input-microphone-symbolic' }}" size="15" />
+        <box spacing="10" valign="center">
+          <button class="slider-icon-btn" halign="center" valign="center" hexpand="false" vexpand="false" width="26" height="26" on:click="audio.toggle_mic_mute()">
+            <icon name="{{ audio.mic_muted ? 'microphone-sensitivity-muted-symbolic' : 'audio-input-microphone-symbolic' }}" size="16" />
           </button>
           <slider class="slider-mic" min="0" max="100" step="1" value="audio.mic_volume" hexpand="true" on:change="audio.set_mic_volume($value)" />
           <label class="slider-label" text="{{ audio.mic_volume | round }}%" width="38" halign="end" />
         </box>
 
-        <box spacing="8" valign="center" if="brightness.available">
-          <button class="circle-btn chip" hexpand="false" vexpand="false">
-            <icon name="{{ brightness.icon }}" size="15" />
+        <box spacing="10" valign="center" if="brightness.available">
+          <button class="slider-icon-btn" halign="center" valign="center" hexpand="false" vexpand="false" width="26" height="26">
+            <icon name="{{ brightness.icon }}" size="16" />
           </button>
           <slider class="slider-bright" min="1" max="100" step="1" value="brightness.percent" hexpand="true" on:change="brightness.set($value)" />
           <label class="slider-label" text="{{ brightness.percent | round }}%" width="38" halign="end" />
@@ -98,7 +100,7 @@
             <label text="{{ media.title | truncate(28) }}" class="bento-title" halign="start" ellipsize="end" />
             <label if="media.artist != ''" text="{{ media.artist | truncate(26) }}" class="bento-sub" halign="start" ellipsize="end" />
           </box>
-          <box spacing="6" valign="center">
+          <box spacing="4" valign="center">
             <button class="media-btn" on:click="media.prev()">
               <icon name="media-skip-backward-symbolic" size="14" />
             </button>
@@ -113,17 +115,29 @@
       </BentoCard>
     </if>
 
-    <!-- 4. Power Profiles -->
-    <if test="power.profiles_available">
-      <BentoCard title="Power Profile" subtitle="{{ power.profile }}">
-        <box spacing="6" homogeneous="true">
-          <for each="prof in power.profiles" key="prof">
-            <button class="pill-btn"
-                    class:active="power.profile == prof"
-                    on:click="power.set_profile(prof)">
-              <label text="{{ prof }}" />
-            </button>
-          </for>
+    <!-- 4. Battery & Power Profiles -->
+    <if test="power.present || power.profiles_available">
+      <BentoCard>
+        <box orientation="vertical" spacing="10">
+          <box spacing="10" valign="center" if="power.present">
+            <box class="icon-badge round" halign="center" valign="center" hexpand="false" vexpand="false">
+              <icon name="{{ power.icon }}" size="16" hexpand="true" vexpand="true" halign="center" valign="center" />
+            </box>
+            <box orientation="vertical" spacing="1" hexpand="true">
+              <label text="Baterai {{ power.battery_percent }}%" class="bento-title" halign="start" />
+              <label text="{{ power.summary }}" class="bento-sub" halign="start" />
+            </box>
+          </box>
+
+          <box spacing="8" homogeneous="true" if="power.profiles_available">
+            <for each="prof in power.profiles" key="prof">
+              <button class="pill-btn"
+                      class:active="power.profile == prof"
+                      on:click="power.set_profile(prof)">
+                <label text="{{ prof == 'power-saver' ? 'Hemat' : (prof == 'balanced' ? 'Seimbang' : (prof == 'performance' ? 'Performa' : prof)) }}" />
+              </button>
+            </for>
+          </box>
         </box>
       </BentoCard>
     </if>
