@@ -25,6 +25,8 @@ pub fn thumbs_cache_dir() -> PathBuf {
 }
 
 /// Computes the clamped target pixel dimension for auto-downsampling `<image>` sources.
+/// Small UI icons (`<= 64px`, such as tray icons) are oversampled to at least `2x` / `32px`
+/// so they stay razor-sharp under both `1.0x` and fractional (`1.25x`/`1.5x`) scaling.
 pub fn clamped_target_px(
     req_w: i32,
     req_h: i32,
@@ -32,14 +34,20 @@ pub fn clamped_target_px(
     max_cache_px: i32,
 ) -> (i32, i32) {
     let cap = max_cache_px.clamp(64, 1024);
-    let scale = scale_factor.max(1);
+    let is_small_icon = req_w > 0 && req_h > 0 && req_w <= 64 && req_h <= 64;
+    let scale = if is_small_icon {
+        scale_factor.max(2)
+    } else {
+        scale_factor.max(1)
+    };
+    let min_dim = if is_small_icon { 32 } else { 1 };
     let tw = if req_w > 0 {
-        req_w.saturating_mul(scale).clamp(1, cap)
+        req_w.saturating_mul(scale).clamp(min_dim, cap)
     } else {
         cap
     };
     let th = if req_h > 0 {
-        req_h.saturating_mul(scale).clamp(1, cap)
+        req_h.saturating_mul(scale).clamp(min_dim, cap)
     } else {
         cap
     };

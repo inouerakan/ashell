@@ -57,8 +57,8 @@
                   on:click="tray.activate(item.id)"
                   on:middle-click="tray.secondary_activate(item.id)"
                   on:right-click="tray.menu(item.id)">
-            <image if="item.icon_path != ''" src="{{ item.icon_path }}" width="13" height="13" fit="contain" />
-            <icon if="item.icon_path == ''" name="{{ item.icon_name | default('application-x-executable-symbolic') }}" size="13" />
+            <image if="item.icon_path != ''" src="{{ item.icon_path }}" width="15" height="15" fit="contain" />
+            <icon if="item.icon_path == ''" name="{{ item.icon_name | default('application-x-executable-symbolic') }}" size="15" />
           </button>
         </for>
       </box>

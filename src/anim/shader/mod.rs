@@ -20,16 +20,18 @@ pub const SLOW_FRAME_FALLBACK_STREAK: u8 = 3;
 thread_local! {
     static ACTIVE_GL_AREAS: Cell<usize> = const { Cell::new(0) };
     static SHADER_FALLBACK_COUNT: Cell<u64> = const { Cell::new(0) };
+    static LAST_SHADER_FALLBACK_REASON: RefCell<String> = const { RefCell::new(String::new()) };
     static POWER_SAVER_ACTIVE: Cell<bool> = const { Cell::new(false) };
     static POWER_SAVER_LITE_ANIM: Cell<bool> = const { Cell::new(true) };
     static ACTIVE_ANIM_TICKS: Cell<usize> = const { Cell::new(0) };
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnimPerfSnapshot {
     pub active_ticks: usize,
     pub active_gl_areas: usize,
     pub shader_fallbacks: u64,
+    pub last_fallback_reason: String,
     pub power_saver_downgrade: bool,
 }
 
@@ -53,8 +55,12 @@ pub fn record_tick_stopped() {
     ACTIVE_ANIM_TICKS.with(|c| c.set(c.get().saturating_sub(1)));
 }
 
-pub fn record_shader_fallback() {
+pub fn record_shader_fallback_reason(reason: impl Into<String>) {
+    let reason = reason.into();
     SHADER_FALLBACK_COUNT.with(|c| c.set(c.get().saturating_add(1)));
+    LAST_SHADER_FALLBACK_REASON.with(|slot| {
+        *slot.borrow_mut() = reason;
+    });
 }
 
 pub fn can_acquire_gl_area() -> bool {
@@ -66,6 +72,7 @@ pub fn anim_perf_snapshot() -> AnimPerfSnapshot {
         active_ticks: ACTIVE_ANIM_TICKS.with(Cell::get),
         active_gl_areas: ACTIVE_GL_AREAS.with(Cell::get),
         shader_fallbacks: SHADER_FALLBACK_COUNT.with(Cell::get),
+        last_fallback_reason: LAST_SHADER_FALLBACK_REASON.with(|s| s.borrow().clone()),
         power_saver_downgrade: should_downgrade_shader_for_power_saver(),
     }
 }
@@ -80,9 +87,23 @@ pub struct CapturedTexture {
 
 /// Captures a 1x offscreen RGBA8 premultiplied snapshot of `child` using GTK4's active
 /// renderer (compatible with both Vulkan and OpenGL GSK renderers).
-pub fn capture_widget_rgba(child: &gtk4::Widget) -> Option<CapturedTexture> {
-    let w = child.width();
-    let h = child.height();
+///
+/// Uses `parent.snapshot_child(child, ...)` and `child.compute_bounds(parent)` so the
+/// captured region matches the full **CSS border box** (border + padding + content) instead
+/// of GTK4's smaller inner content box returned by `child.width()`/`child.height()`.
+pub fn capture_widget_rgba(parent: &gtk4::Widget, child: &gtk4::Widget) -> Option<CapturedTexture> {
+    // `child.compute_bounds(parent)` returns the full border box (border + padding + content);
+    // `child.width()` / `child.height()` omit CSS padding & borders and crop the right/bottom!
+    let (ox, oy, bw, bh) = if let Some(b) = child.compute_bounds(parent)
+        && b.width() > 0.0
+        && b.height() > 0.0
+    {
+        (b.x(), b.y(), b.width(), b.height())
+    } else {
+        (0.0, 0.0, parent.width() as f32, parent.height() as f32)
+    };
+    let w = bw.ceil() as i32;
+    let h = bh.ceil() as i32;
     if w <= 0 || h <= 0 {
         return None;
     }
@@ -92,28 +113,35 @@ pub fn capture_widget_rgba(child: &gtk4::Widget) -> Option<CapturedTexture> {
     let tex_w = w.saturating_mul(scale);
     let tex_h = h.saturating_mul(scale);
 
-    let paintable = gtk4::WidgetPaintable::new(Some(child));
     let snapshot = gtk4::Snapshot::new();
     if scale > 1 {
         snapshot.scale(scale as f32, scale as f32);
     }
-    paintable.snapshot(&snapshot, f64::from(w), f64::from(h));
+    if ox.abs() > 0.01 || oy.abs() > 0.01 {
+        snapshot.translate(&graphene::Point::new(-ox, -oy));
+    }
+    parent.snapshot_child(child, &snapshot);
     let node = snapshot.to_node()?;
 
     let viewport = graphene::Rect::new(0.0, 0.0, tex_w as f32, tex_h as f32);
     let texture = renderer.render_texture(&node, Some(&viewport));
+    let actual_w = texture.width();
+    let actual_h = texture.height();
+    if actual_w <= 0 || actual_h <= 0 {
+        return None;
+    }
 
     let mut downloader = gdk::TextureDownloader::new(&texture);
     downloader.set_format(gdk::MemoryFormat::R8g8b8a8Premultiplied);
     let (bytes, stride) = downloader.download_bytes();
 
-    let row_bytes = (tex_w as usize).saturating_mul(4);
+    let row_bytes = (actual_w as usize).saturating_mul(4);
     let rgba = if stride == row_bytes {
         bytes.to_vec()
     } else {
-        let mut tight = Vec::with_capacity(row_bytes.saturating_mul(tex_h as usize));
+        let mut tight = Vec::with_capacity(row_bytes.saturating_mul(actual_h as usize));
         let slice = bytes.as_ref();
-        for row in 0..(tex_h as usize) {
+        for row in 0..(actual_h as usize) {
             let start = row.saturating_mul(stride);
             let end = start.saturating_add(row_bytes);
             if end <= slice.len() {
@@ -123,13 +151,13 @@ pub fn capture_widget_rgba(child: &gtk4::Widget) -> Option<CapturedTexture> {
         tight
     };
 
-    if rgba.len() < row_bytes.saturating_mul(tex_h as usize) {
+    if rgba.len() < row_bytes.saturating_mul(actual_h as usize) {
         return None;
     }
 
     Some(CapturedTexture {
-        tex_width: tex_w,
-        tex_height: tex_h,
+        tex_width: actual_w,
+        tex_height: actual_h,
         logical_size: (w as f32, h as f32),
         rgba,
     })
@@ -294,6 +322,7 @@ impl TransientShaderView {
 
 fn trigger_error(inner: &Rc<RefCell<TransientInner>>, msg: String) {
     eprintln!("shellie: shader error (fallback ke spring-drop):\n{msg}");
+    let summary = msg.lines().next().unwrap_or(msg.as_str()).trim().to_owned();
     let cb = {
         let Ok(mut guard) = inner.try_borrow_mut() else {
             return;
@@ -306,6 +335,6 @@ fn trigger_error(inner: &Rc<RefCell<TransientInner>>, msg: String) {
         guard.on_error.take()
     };
     if let Some(cb) = cb {
-        cb(msg);
+        cb(summary);
     }
 }

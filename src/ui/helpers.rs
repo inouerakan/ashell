@@ -64,36 +64,55 @@ pub fn run_lock_command(cmd: &str) {
         .spawn();
 }
 
+/// Computes seconds to wait until the next whole minute boundary (`1..=60`).
+pub fn next_minute_delay_secs(second: i32) -> u32 {
+    (60 - second.clamp(0, 59)).max(1) as u32
+}
+
 /// Headless clock driver aligned to the next minute boundary so idle CPU remains 0.0%.
+///
+/// Intentionally does **not** implement `Drop` to remove the shared timer: callers clone
+/// this handle into `app.connect_shutdown` and explicitly invoke [`ClockTicker::shutdown`]
+/// on exit so dropping the local handle in `build_ui` never freezes the clock.
 #[derive(Clone)]
 pub struct ClockTicker {
     timer_id: Rc<RefCell<Option<glib::SourceId>>>,
+    stopped: Rc<std::cell::Cell<bool>>,
 }
 
 impl ClockTicker {
     pub fn start(bus: StateBus) -> Self {
         let timer_id = Rc::new(RefCell::new(None));
+        let stopped = Rc::new(std::cell::Cell::new(false));
         let ticker = Self {
             timer_id: Rc::clone(&timer_id),
+            stopped: Rc::clone(&stopped),
         };
-        schedule_clock_tick(bus, timer_id);
+        schedule_clock_tick(bus, timer_id, stopped);
         ticker
     }
 
     pub fn shutdown(&self) {
+        self.stopped.set(true);
         if let Some(id) = self.timer_id.borrow_mut().take() {
             id.remove();
         }
     }
-}
 
-impl Drop for ClockTicker {
-    fn drop(&mut self) {
-        self.shutdown();
+    #[cfg(test)]
+    pub(crate) fn is_scheduled(&self) -> bool {
+        self.timer_id.borrow().is_some()
     }
 }
 
-fn schedule_clock_tick(bus: StateBus, timer_slot: Rc<RefCell<Option<glib::SourceId>>>) {
+fn schedule_clock_tick(
+    bus: StateBus,
+    timer_slot: Rc<RefCell<Option<glib::SourceId>>>,
+    stopped: Rc<std::cell::Cell<bool>>,
+) {
+    if stopped.get() {
+        return;
+    }
     let Ok(now) = glib::DateTime::now_local() else {
         return;
     };
@@ -114,14 +133,15 @@ fn schedule_clock_tick(bus: StateBus, timer_slot: Rc<RefCell<Option<glib::Source
     };
     crate::engine::bridge::publish_clock(&bus, &snap);
 
-    let delay_secs = (60 - now.second().clamp(0, 59)).max(1) as u32;
+    let delay_secs = next_minute_delay_secs(now.second());
     let slot_cb = Rc::clone(&timer_slot);
     let bus_cb = bus.clone();
+    let stopped_cb = Rc::clone(&stopped);
     let src = glib::timeout_add_seconds_local_once(delay_secs, move || {
         if let Ok(mut g) = slot_cb.try_borrow_mut() {
             *g = None;
         }
-        schedule_clock_tick(bus_cb, slot_cb);
+        schedule_clock_tick(bus_cb, slot_cb, stopped_cb);
     });
     *timer_slot.borrow_mut() = Some(src);
 }
@@ -302,5 +322,50 @@ impl ToastController {
             .map(|r| r.notif.clone())
             .collect();
         crate::engine::bridge::publish_toasts(&self.bus, &items);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn computes_delay_until_next_minute_boundary() {
+        assert_eq!(next_minute_delay_secs(0), 60);
+        assert_eq!(next_minute_delay_secs(16), 44);
+        assert_eq!(next_minute_delay_secs(59), 1);
+        assert_eq!(next_minute_delay_secs(-5), 60);
+        assert_eq!(next_minute_delay_secs(75), 1);
+    }
+
+    #[test]
+    fn dropping_cloned_clock_ticker_keeps_timer_alive_until_shutdown() {
+        let ctx = glib::MainContext::default();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let _guard = loop {
+            match ctx.acquire() {
+                Ok(g) => break g,
+                Err(_) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(e) => panic!("acquire main context: {e}"),
+            }
+        };
+        let bus = StateBus::new();
+
+        let ticker_for_shutdown = {
+            let local_ticker = ClockTicker::start(bus.clone());
+            assert!(local_ticker.is_scheduled());
+            assert!(!bus.get("clock.iso").to_display_string().is_empty());
+            assert!(!bus.get("clock.time").to_display_string().is_empty());
+            local_ticker.clone()
+        };
+
+        // Original `local_ticker` was dropped (mirroring `build_ui()` returning).
+        // The timer must STAY scheduled until explicit `shutdown()`.
+        assert!(ticker_for_shutdown.is_scheduled());
+
+        ticker_for_shutdown.shutdown();
+        assert!(!ticker_for_shutdown.is_scheduled());
     }
 }

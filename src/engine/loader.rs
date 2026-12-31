@@ -392,15 +392,15 @@ impl DeclarativeHost {
                 out.push_str("  (tidak ada window deklaratif aktif)\n");
             } else {
                 out.push_str(&format!(
-                    "  {:<22} {:<10} {:<11} {:>8} {:>8}\n",
-                    "NAME", "OUTPUT", "STATUS", "WIDGETS", "SUBS"
+                    "  {:<22} {:<10} {:<11} {:>8} {:>8} {:>8}\n",
+                    "NAME", "OUTPUT", "STATUS", "WIDGETS", "WIN_SUBS", "SUBS"
                 ));
                 for s in snaps {
                     let st = if s.mounted { "mounted" } else { "unmounted" };
                     let out_lbl = if s.output.is_empty() { "-" } else { s.output.as_str() };
                     out.push_str(&format!(
-                        "  {:<22} {:<10} {:<11} {:>8} {:>8}\n",
-                        s.name, out_lbl, st, s.widget_count, s.subscription_count
+                        "  {:<22} {:<10} {:<11} {:>8} {:>8} {:>8}\n",
+                        s.name, out_lbl, st, s.widget_count, s.window_subs, s.subscription_count
                     ));
                 }
             }
@@ -435,10 +435,15 @@ impl DeclarativeHost {
         let anim = crate::anim::shader::anim_perf_snapshot();
         out.push_str("\n=== ANIMATIONS & SHADERS ===\n");
         out.push_str(&format!(
-            "  active_tick_callbacks = {}\n  active_gl_areas       = {}\n  shader_fallbacks      = {}\n  power_saver_downgrade = {}\n",
+            "  active_tick_callbacks = {}\n  active_gl_areas       = {}\n  shader_fallbacks      = {}\n  last_fallback_reason  = {}\n  power_saver_downgrade = {}\n",
             anim.active_ticks,
             anim.active_gl_areas,
             anim.shader_fallbacks,
+            if anim.last_fallback_reason.is_empty() {
+                "-"
+            } else {
+                anim.last_fallback_reason.as_str()
+            },
             anim.power_saver_downgrade
         ));
         out.push_str(&format!(
