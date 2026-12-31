@@ -11,7 +11,9 @@ use async_channel::{Receiver, Sender};
 
 pub const MAX_CACHED_ART_FILES: usize = 20;
 const MAX_ART_BYTES: &str = "5242880";
-const CURL_TIMEOUT_SECS: &str = "5";
+const CURL_CONNECT_TIMEOUT_SECS: &str = "3";
+const CURL_MAX_TIME_SECS: &str = "6";
+const CURL_MAX_REDIRS: &str = "3";
 
 #[derive(Debug, Clone)]
 pub struct ArtCacheEvent {
@@ -20,10 +22,23 @@ pub struct ArtCacheEvent {
     pub local_path: PathBuf,
 }
 
-/// Returns true when `url` is a remote HTTP(S) album art URL eligible for `curl` caching.
+/// Returns true only when `url` uses an explicit `http://` or `https://` scheme with a
+/// non-empty host and no control characters/whitespace (rejecting `file://`, `ftp://`, etc.).
 pub fn is_remote_art_url(url: &str) -> bool {
     let trimmed = url.trim();
-    trimmed.starts_with("https://") || trimmed.starts_with("http://")
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = if let Some(r) = lower.strip_prefix("https://") {
+        r
+    } else if let Some(r) = lower.strip_prefix("http://") {
+        r
+    } else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    !host.is_empty() && !host.starts_with(':')
 }
 
 /// Resolves `~/.cache/shellie/art` (honoring `$XDG_CACHE_HOME`).
@@ -196,11 +211,20 @@ fn run_worker(
 
         let status = Command::new("curl")
             .args([
-                "-fsSL",
+                "--fail",
+                "--silent",
+                "--show-error",
+                "--location",
+                "--max-redirs",
+                CURL_MAX_REDIRS,
                 "--proto",
                 "=https,http",
+                "--proto-redir",
+                "=https,http",
+                "--connect-timeout",
+                CURL_CONNECT_TIMEOUT_SECS,
                 "--max-time",
-                CURL_TIMEOUT_SECS,
+                CURL_MAX_TIME_SECS,
                 "--max-filesize",
                 MAX_ART_BYTES,
                 "-o",
@@ -248,7 +272,13 @@ mod tests {
     fn hashes_remote_urls_and_evicts_oldest_cache_files() {
         assert!(is_remote_art_url("https://i.scdn.co/image/abc"));
         assert!(is_remote_art_url("http://example.com/cover.png"));
+        assert!(is_remote_art_url("HTTPS://cdn.example.com/art.jpg"));
         assert!(!is_remote_art_url("file:///tmp/cover.png"));
+        assert!(!is_remote_art_url("ftp://example.com/cover.png"));
+        assert!(!is_remote_art_url("javascript:alert(1)"));
+        assert!(!is_remote_art_url("https://"));
+        assert!(!is_remote_art_url("http:///no-host.png"));
+        assert!(!is_remote_art_url("https://example.com/a\n-o"));
         assert_eq!(fnv1a_hex("https://a"), fnv1a_hex("https://a"));
         assert_ne!(fnv1a_hex("https://a"), fnv1a_hex("https://b"));
 

@@ -109,6 +109,9 @@ fn run_worker(
     mut config: WallpaperPanelConfig,
 ) {
     let cache_root = scanner::cache_dir();
+    if let Some(legacy) = scanner::legacy_cache_dir() {
+        crate::engine::image_cache::cleanup_legacy_thumbnails_dir(&legacy);
+    }
 
     while let Ok(cmd) = cmd_rx.recv_blocking() {
         let mut pending = Some(cmd);
