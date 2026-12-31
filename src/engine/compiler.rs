@@ -46,6 +46,7 @@ pub struct WindowPerfSnapshot {
     pub output: String,
     pub mounted: bool,
     pub widget_count: usize,
+    pub window_subs: usize,
     pub subscription_count: usize,
 }
 
@@ -54,6 +55,7 @@ struct WindowPerfTracker {
     output: String,
     mounted: Cell<bool>,
     root_widget: RefCell<Option<glib::WeakRef<gtk4::Widget>>>,
+    win_subs_count: Cell<usize>,
     subs_count: Cell<usize>,
 }
 
@@ -73,6 +75,7 @@ impl WindowInstance {
         drop(self.child_subs.borrow_mut().take());
         self.window_subs.clear();
         self.tracker.mounted.set(false);
+        self.tracker.win_subs_count.set(0);
         self.tracker.subs_count.set(0);
         *self.tracker.root_widget.borrow_mut() = None;
         if self.is_bar {
@@ -149,6 +152,7 @@ impl CompiledRuntime {
                     output: p.output.clone(),
                     mounted: p.mounted.get(),
                     widget_count,
+                    window_subs: p.win_subs_count.get(),
                     subscription_count: p.subs_count.get(),
                 }
             })
@@ -715,11 +719,22 @@ fn compile_window_instance(
         })
     };
 
-    // Keep local `bar.edge`/`bar.size` synced for this monitor.
+    // Keep local `bar.edge`/`bar.size` synced for this monitor (and apply `follow-bar`
+    // margins in the same binding to avoid 4 duplicate StateBus subscriptions per window).
     {
         let rbg = Rc::clone(&read_bar_geom);
         let ec = Rc::clone(&bar_edge_cell);
         let sc = Rc::clone(&bar_size_cell);
+        let follow_bar_cfg = if parse_bool_attr(el.static_attr("follow-bar"), false) {
+            let bar_gap = el
+                .static_attr("bar-gap")
+                .and_then(|s| s.parse::<i32>().ok())
+                .unwrap_or(8)
+                .clamp(0, 64);
+            Some((window.clone(), panel_slot.clone(), bar_gap))
+        } else {
+            None
+        };
         let keys = [
             bar_edge_key.clone(),
             bar_size_key.clone(),
@@ -730,6 +745,25 @@ fn compile_window_instance(
         .collect();
         ctx.bind_keys(keys, move || {
             let (e, s) = rbg();
+            if let Some((ref win_fb, ref slot_fb, bar_gap)) = follow_bar_cfg {
+                let (mt, mb, ml, mr) = compute_follow_bar_margins(
+                    (base_mt, base_mb, base_ml, base_mr),
+                    &e,
+                    s,
+                    bar_gap,
+                );
+                if let Some(slot) = slot_fb {
+                    slot.set_margin_top(mt);
+                    slot.set_margin_bottom(mb);
+                    slot.set_margin_start(ml);
+                    slot.set_margin_end(mr);
+                } else {
+                    win_fb.set_margin(Edge::Top, mt);
+                    win_fb.set_margin(Edge::Bottom, mb);
+                    win_fb.set_margin(Edge::Left, ml);
+                    win_fb.set_margin(Edge::Right, mr);
+                }
+            }
             *ec.borrow_mut() = Value::String(e);
             *sc.borrow_mut() = Value::Int(i64::from(s));
         });
@@ -748,42 +782,6 @@ fn compile_window_instance(
             let power_saver = bus_cls.get("power.profile").to_display_string() == "power-saver";
             let reduce_motion = bus_cls.get("config.animations.reduce_motion").is_truthy();
             crate::ui::css::apply_root_state_classes(&win_cls, dark, power_saver, reduce_motion);
-        });
-    }
-
-    // Offset only the margin facing this monitor's active bar when `follow-bar="true"`.
-    if parse_bool_attr(el.static_attr("follow-bar"), false) {
-        let bar_gap = el
-            .static_attr("bar-gap")
-            .and_then(|s| s.parse::<i32>().ok())
-            .unwrap_or(8)
-            .clamp(0, 64);
-        let win_fb = window.clone();
-        let slot_fb = panel_slot.clone();
-        let rbg = Rc::clone(&read_bar_geom);
-        let keys = [
-            bar_edge_key.clone(),
-            bar_size_key.clone(),
-            "bar.edge".to_owned(),
-            "bar.size".to_owned(),
-        ]
-        .into_iter()
-        .collect();
-        ctx.bind_keys(keys, move || {
-            let (edge, size) = rbg();
-            let (mt, mb, ml, mr) =
-                compute_follow_bar_margins((base_mt, base_mb, base_ml, base_mr), &edge, size, bar_gap);
-            if let Some(ref slot) = slot_fb {
-                slot.set_margin_top(mt);
-                slot.set_margin_bottom(mb);
-                slot.set_margin_start(ml);
-                slot.set_margin_end(mr);
-            } else {
-                win_fb.set_margin(Edge::Top, mt);
-                win_fb.set_margin(Edge::Bottom, mb);
-                win_fb.set_margin(Edge::Left, ml);
-                win_fb.set_margin(Edge::Right, mr);
-            }
         });
     }
 
@@ -959,6 +957,7 @@ fn compile_window_instance(
         output: output_name.to_owned(),
         mounted: Cell::new(false),
         root_widget: RefCell::new(None),
+        win_subs_count: Cell::new(0),
         subs_count: Cell::new(0),
     });
     let child_subs_slot: Rc<RefCell<Option<SubscriptionGroup>>> = Rc::new(RefCell::new(None));
@@ -1141,6 +1140,7 @@ fn compile_window_instance(
         &mut *win_subs.borrow_mut(),
         SubscriptionGroup::new(bus.clone()),
     );
+    tracker.win_subs_count.set(owned_win_subs.len());
     Some(WindowInstance {
         window,
         window_subs: owned_win_subs,

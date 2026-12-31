@@ -628,17 +628,18 @@ impl AnimBox {
                 state.phase = AnimPhase::Opening;
                 let shader_req = spec.shader.clone().and_then(|name| {
                     if shader::should_downgrade_shader_for_power_saver() {
-                        shader::record_shader_fallback();
+                        shader::record_shader_fallback_reason("power-saver downgrade");
                         state.active_spec.shader = None;
                         state.active_spec.motion = AnimMotion::Spring(SpringParams::bento());
                         return None;
                     }
                     if !shader::can_acquire_gl_area() {
-                        eprintln!(
-                            "shellie: batas {} GLArea aktif tercapai; fallback ke spring-drop",
+                        let msg = format!(
+                            "batas {} GLArea aktif tercapai",
                             shader::MAX_CONCURRENT_GL_AREAS
                         );
-                        shader::record_shader_fallback();
+                        eprintln!("shellie: {msg}; fallback ke spring-drop");
+                        shader::record_shader_fallback_reason(msg);
                         state.active_spec.shader = None;
                         state.active_spec.motion = AnimMotion::Spring(SpringParams::bento());
                         return None;
@@ -647,7 +648,7 @@ impl AnimBox {
                         Ok((src, label)) => Some((src, label)),
                         Err(err) => {
                             eprintln!("shellie: {err}; fallback ke spring-drop");
-                            shader::record_shader_fallback();
+                            shader::record_shader_fallback_reason(err);
                             state.active_spec.shader = None;
                             state.active_spec.motion = AnimMotion::Spring(SpringParams::bento());
                             None
@@ -714,17 +715,18 @@ impl AnimBox {
                 state.phase = AnimPhase::Closing;
                 let shader_req = spec.shader.clone().and_then(|name| {
                     if shader::should_downgrade_shader_for_power_saver() {
-                        shader::record_shader_fallback();
+                        shader::record_shader_fallback_reason("power-saver downgrade");
                         state.active_spec.shader = None;
                         state.active_spec.motion = AnimMotion::Spring(SpringParams::snappy());
                         return None;
                     }
                     if !shader::can_acquire_gl_area() {
-                        eprintln!(
-                            "shellie: batas {} GLArea aktif tercapai; fallback ke spring-drop",
+                        let msg = format!(
+                            "batas {} GLArea aktif tercapai",
                             shader::MAX_CONCURRENT_GL_AREAS
                         );
-                        shader::record_shader_fallback();
+                        eprintln!("shellie: {msg}; fallback ke spring-drop");
+                        shader::record_shader_fallback_reason(msg);
                         state.active_spec.shader = None;
                         state.active_spec.motion = AnimMotion::Spring(SpringParams::snappy());
                         return None;
@@ -733,7 +735,7 @@ impl AnimBox {
                         Ok((src, label)) => Some((src, label)),
                         Err(err) => {
                             eprintln!("shellie: {err}; fallback ke spring-drop");
-                            shader::record_shader_fallback();
+                            shader::record_shader_fallback_reason(err);
                             state.active_spec.shader = None;
                             state.active_spec.motion = AnimMotion::Spring(SpringParams::snappy());
                             None
@@ -792,8 +794,8 @@ impl AnimBox {
     }
 
     /// Gracefully aborts a failing shader transition and continues smoothly via `spring-drop`.
-    fn fallback_from_shader(&self) {
-        shader::record_shader_fallback();
+    fn fallback_from_shader(&self, reason: String) {
+        shader::record_shader_fallback_reason(reason);
         self.teardown_shader();
         if let Ok(mut state) = self.imp().state.try_borrow_mut() {
             state.slow_frame_streak = 0;
@@ -830,10 +832,10 @@ impl AnimBox {
                 return;
             };
 
-            // For opening transitions, wait 1 frame clock cycle so GTK finishes its fresh
-            // layout pass for newly shown/repopulated panel children before capturing.
-            if direction >= 0 && *wait_frames == 0 {
-                *wait_frames = 1;
+            // For opening transitions, wait 2 frame clock cycles so GTK finishes its fresh
+            // layout pass for newly mounted panel children (including dynamic media/power cards).
+            if direction >= 0 && *wait_frames < 2 {
+                *wait_frames = wait_frames.saturating_add(1);
                 return;
             }
 
@@ -866,9 +868,9 @@ impl AnimBox {
             )
         };
 
-        let Some(captured) = shader::capture_widget_rgba(&child) else {
+        let Some(captured) = shader::capture_widget_rgba(self.upcast_ref(), &child) else {
             eprintln!("shellie: gagal capture offscreen snapshot '{label}'; fallback ke spring-drop");
-            self.fallback_from_shader();
+            self.fallback_from_shader(format!("capture snapshot gagal ({label})"));
             return;
         };
 
@@ -883,28 +885,14 @@ impl AnimBox {
         };
 
         let weak_box = self.downgrade();
-        let view = TransientShaderView::new(source, label, captured, initial_uniforms, move |_| {
+        let view = TransientShaderView::new(source, label, captured, initial_uniforms, move |err| {
             let weak = weak_box.clone();
             glib::idle_add_local_once(move || {
                 if let Some(ab) = weak.upgrade() {
-                    ab.fallback_from_shader();
+                    ab.fallback_from_shader(err);
                 }
             });
         });
-
-        // Align the transient GLArea pixel-for-pixel with `child`'s border box inside AnimBox.
-        if let Some(bounds) = child.compute_bounds(self) {
-            let aw = self.width() as f32;
-            let ah = self.height() as f32;
-            let left = bounds.x().round().max(0.0) as i32;
-            let top = bounds.y().round().max(0.0) as i32;
-            let right = (aw - (bounds.x() + bounds.width())).round().max(0.0) as i32;
-            let bottom = (ah - (bounds.y() + bounds.height())).round().max(0.0) as i32;
-            view.widget().set_margin_start(left);
-            view.widget().set_margin_top(top);
-            view.widget().set_margin_end(right);
-            view.widget().set_margin_bottom(bottom);
-        }
 
         view.widget().set_parent(self);
         if let Ok(mut state) = self.imp().state.try_borrow_mut() {
@@ -915,6 +903,7 @@ impl AnimBox {
                 elapsed_secs: 0.0,
             };
         }
+        self.queue_allocate();
         view.widget().queue_render();
     }
 
@@ -959,9 +948,11 @@ impl AnimBox {
                 let driver_val = state.driver.step(scaled_dt);
                 let origin = (state.active_spec.origin_x, state.active_spec.origin_y);
 
-                let mut slow_fallback = false;
+                let mut slow_fallback: Option<String> = None;
                 let prev_streak = state.slow_frame_streak;
                 let next_streak = if matches!(state.shader_mode, ShaderMode::Active { .. }) {
+                    // Skip the initial frame right after PendingCapture so one-time GL realize/compile
+                    // overhead doesn't falsely trip the 28ms slow-frame budget.
                     if raw_dt > shader::SLOW_FRAME_THRESHOLD_SECS {
                         prev_streak.saturating_add(1)
                     } else {
@@ -980,7 +971,11 @@ impl AnimBox {
                 } = state.shader_mode
                 {
                     if next_streak >= shader::SLOW_FRAME_FALLBACK_STREAK {
-                        slow_fallback = true;
+                        slow_fallback = Some(format!(
+                            "slow frames >= 28ms x{} (last={:.1}ms)",
+                            shader::SLOW_FRAME_FALLBACK_STREAK,
+                            raw_dt * 1000.0
+                        ));
                         None
                     } else {
                         *elapsed_secs += scaled_dt as f32;
@@ -997,12 +992,9 @@ impl AnimBox {
                     None
                 };
 
-                if slow_fallback {
-                    eprintln!(
-                        "shellie: shader melebihi budget 28ms selama {} frame beruntun; fallback ke spring-drop",
-                        shader::SLOW_FRAME_FALLBACK_STREAK
-                    );
-                    (false, None, None, None, true)
+                if let Some(reason) = slow_fallback {
+                    eprintln!("shellie: shader {reason}; fallback ke spring-drop");
+                    (false, None, None, None, Some(reason))
                 } else if state.driver.is_settled() {
                     state.tick_id = None;
                     state.last_frame_time_us = None;
@@ -1025,14 +1017,14 @@ impl AnimBox {
                         }
                         _ => None,
                     };
-                    (true, cb, None, old_shader, false)
+                    (true, cb, None, old_shader, None)
                 } else {
-                    (false, None, shader_upd, None, false)
+                    (false, None, shader_upd, None, None)
                 }
             };
 
-            if need_slow_fallback {
-                widget.fallback_from_shader();
+            if let Some(reason) = need_slow_fallback {
+                widget.fallback_from_shader(reason);
             }
             if let Some((view, uniforms)) = shader_update {
                 view.update_uniforms(uniforms);
