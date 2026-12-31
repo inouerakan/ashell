@@ -55,6 +55,7 @@ pub fn publish_defaults(bus: &StateBus) {
     publish_brightness(bus, &BrightnessState::default());
     publish_wifi_status(bus, &WifiStatus::default());
     bus.set("wifi.networks", Value::List(Vec::new()));
+    bus.set("wifi.other_networks", Value::List(Vec::new()));
     bus.set("wifi.connecting_ssid", "");
     bus.set("wifi.error", "");
     publish_bluetooth(bus, &BluetoothState::default());
@@ -308,9 +309,18 @@ pub fn publish_osd(bus: &StateBus, visible: bool, icon: &str, ratio: f64, label:
 }
 
 pub fn publish_toasts(bus: &StateBus, toasts: &[Notification]) {
+    let entries: Vec<(Notification, bool)> = toasts.iter().map(|n| (n.clone(), false)).collect();
+    publish_toasts_with_state(bus, &entries);
+}
+
+pub fn publish_toasts_with_state(bus: &StateBus, toasts: &[(Notification, bool)]) {
+    let mut active_count = 0usize;
     let list = toasts
         .iter()
-        .map(|n| {
+        .map(|(n, exiting)| {
+            if !*exiting {
+                active_count += 1;
+            }
             let mut m = BTreeMap::new();
             let urgency = match n.urgency {
                 2 => "critical",
@@ -322,9 +332,11 @@ pub fn publish_toasts(bus: &StateBus, toasts: &[Notification]) {
             m.insert("summary".to_owned(), Value::from(n.summary.as_str()));
             m.insert("body".to_owned(), Value::from(n.body.as_str()));
             m.insert("urgency".to_owned(), Value::from(urgency));
+            m.insert("exiting".to_owned(), Value::Bool(*exiting));
             Value::Map(m)
         })
         .collect();
+    bus.set("notifications.active_count", active_count);
     bus.set("notifications.toasts", Value::List(list));
 }
 
@@ -383,29 +395,42 @@ pub fn publish_wifi_status(bus: &StateBus, status: &WifiStatus) {
 }
 
 pub fn publish_wifi_networks(bus: &StateBus, networks: &[WifiNetwork]) {
-    let list = networks
-        .iter()
-        .map(|n| {
-            let mut m = BTreeMap::new();
-            m.insert("ssid".to_owned(), Value::from(n.ssid.as_str()));
-            m.insert("signal".to_owned(), Value::from(n.signal));
-            m.insert("security".to_owned(), Value::from(n.security.as_str()));
-            m.insert("in_use".to_owned(), Value::Bool(n.in_use));
-            m.insert("saved".to_owned(), Value::Bool(n.saved));
-            m.insert("secured".to_owned(), Value::Bool(n.is_secured()));
-            m.insert("icon".to_owned(), Value::from(wifi_signal_icon_name(n.signal)));
-            Value::Map(m)
-        })
-        .collect();
-    bus.set("wifi.networks", Value::List(list));
+    let mut all = Vec::with_capacity(networks.len());
+    let mut others = Vec::with_capacity(networks.len());
+    for n in networks {
+        let mut m = BTreeMap::new();
+        m.insert("ssid".to_owned(), Value::from(n.ssid.as_str()));
+        m.insert("signal".to_owned(), Value::from(n.signal));
+        m.insert("security".to_owned(), Value::from(n.security.as_str()));
+        m.insert("in_use".to_owned(), Value::Bool(n.in_use));
+        m.insert("saved".to_owned(), Value::Bool(n.saved));
+        m.insert("secured".to_owned(), Value::Bool(n.is_secured()));
+        m.insert("icon".to_owned(), Value::from(wifi_signal_icon_name(n.signal)));
+        let val = Value::Map(m);
+        if !n.in_use {
+            others.push(val.clone());
+        }
+        all.push(val);
+    }
+    bus.set("wifi.networks", Value::List(all));
+    bus.set("wifi.other_networks", Value::List(others));
 }
 
 pub fn publish_bluetooth(bus: &StateBus, state: &BluetoothState) {
+    let connected_dev = state.devices.iter().find(|d| d.connected);
     let connected_count = state.devices.iter().filter(|d| d.connected).count();
     bus.set("bluetooth.available", state.available);
     bus.set("bluetooth.powered", state.powered);
     bus.set("bluetooth.discovering", state.discovering);
     bus.set("bluetooth.connected_count", connected_count);
+    bus.set(
+        "bluetooth.connected_name",
+        connected_dev.map_or("", |d| d.name.as_str()),
+    );
+    bus.set(
+        "bluetooth.connected_address",
+        connected_dev.map_or("", |d| d.address.as_str()),
+    );
 
     let devices = state
         .devices
@@ -783,6 +808,13 @@ pub fn register_default_actions(bus: &StateBus, deps: ActionDeps) {
                 .map(Value::as_bool)
                 .unwrap_or_else(|| !bt.state().powered);
             bt.set_powered(next);
+        });
+    }
+    {
+        let bt = deps.bluetooth.clone();
+        bus.register_action("bluetooth.scan", move |_| {
+            bt.set_discovery(true);
+            bt.refresh();
         });
     }
     {

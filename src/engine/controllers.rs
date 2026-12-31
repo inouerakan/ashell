@@ -201,6 +201,24 @@ struct ClipboardCtrlState {
     entries: Vec<ClipboardEntry>,
 }
 
+fn parse_u64_id(val: &Value) -> Option<u64> {
+    match val {
+        Value::String(s) => s.trim().parse::<u64>().ok(),
+        Value::Int(i) if *i >= 0 => Some(*i as u64),
+        _ => None,
+    }
+}
+
+fn image_subtype_label(mime: &str) -> String {
+    let raw = mime.strip_prefix("image/").unwrap_or(mime);
+    let clean = raw.split(';').next().unwrap_or(raw).trim();
+    if clean.is_empty() {
+        "IMG".to_owned()
+    } else {
+        clean.to_ascii_uppercase()
+    }
+}
+
 #[derive(Clone)]
 pub struct ClipboardController {
     bus: StateBus,
@@ -264,7 +282,8 @@ impl ClipboardController {
                 })
                 .map(|e| {
                     let mut m = BTreeMap::new();
-                    m.insert("id".to_owned(), Value::from(e.id));
+                    // Store 64-bit FNV-1a IDs as strings so values > i64::MAX never lose precision.
+                    m.insert("id".to_owned(), Value::from(e.id.to_string()));
                     m.insert("timestamp".to_owned(), Value::from(e.copied_at));
                     match &e.content {
                         ClipboardContent::Text { text } => {
@@ -274,16 +293,29 @@ impl ClipboardController {
                                 .filter(|l| !l.is_empty())
                                 .collect::<Vec<_>>()
                                 .join(" ");
+                            let char_count = text.chars().count();
+                            m.insert("title".to_owned(), Value::from(preview.as_str()));
                             m.insert("preview".to_owned(), Value::from(preview));
+                            m.insert(
+                                "meta".to_owned(),
+                                Value::from(format!("Text • {char_count} chars")),
+                            );
                             m.insert("kind".to_owned(), Value::from("text"));
                             m.insert("is_image".to_owned(), Value::Bool(false));
                             m.insert("image_path".to_owned(), Value::from(""));
                         }
                         ClipboardContent::Image { path, mime, bytes } => {
+                            let kb = (bytes / 1024).max(1);
+                            let subtype = image_subtype_label(mime);
+                            m.insert(
+                                "title".to_owned(),
+                                Value::from(format!("Image ({subtype})")),
+                            );
                             m.insert(
                                 "preview".to_owned(),
-                                Value::from(format!("Gambar ({mime}, {} KB)", bytes / 1024)),
+                                Value::from(format!("Gambar ({mime}, {kb} KB)")),
                             );
+                            m.insert("meta".to_owned(), Value::from(format!("{kb} KB")));
                             m.insert("kind".to_owned(), Value::from("image"));
                             m.insert("is_image".to_owned(), Value::Bool(true));
                             m.insert(
@@ -311,11 +343,10 @@ impl ClipboardController {
         self.bus.register_action_checked("clipboard.copy", move |args| {
             let id = args
                 .first()
-                .and_then(Value::as_i64)
-                .filter(|&v| v >= 0)
+                .and_then(parse_u64_id)
                 .ok_or_else(|| "clipboard.copy membutuhkan id item".to_owned())?;
             (c2.ensure_service)(ServiceKind::Clipboard);
-            let _ = c2.cmd_tx.send_blocking(ClipboardCommand::CopyEntry(id as u64));
+            let _ = c2.cmd_tx.send_blocking(ClipboardCommand::CopyEntry(id));
             c2.overlays.close_active();
             Ok(())
         });
@@ -323,11 +354,10 @@ impl ClipboardController {
         self.bus.register_action_checked("clipboard.delete", move |args| {
             let id = args
                 .first()
-                .and_then(Value::as_i64)
-                .filter(|&v| v >= 0)
+                .and_then(parse_u64_id)
                 .ok_or_else(|| "clipboard.delete membutuhkan id item".to_owned())?;
             (c3.ensure_service)(ServiceKind::Clipboard);
-            let _ = c3.cmd_tx.send_blocking(ClipboardCommand::DeleteEntry(id as u64));
+            let _ = c3.cmd_tx.send_blocking(ClipboardCommand::DeleteEntry(id));
             Ok(())
         });
         let c4 = self.clone();
@@ -378,6 +408,7 @@ impl WallpaperController {
         };
         ctrl.bus.set("wallpaper.folders", Value::List(Vec::new()));
         ctrl.bus.set("wallpaper.active_folder", "");
+        ctrl.bus.set("wallpaper.active_count", 0i64);
         ctrl.bus.set("wallpaper.active_path", active_path);
         ctrl.bus.set("wallpaper.items", Value::List(Vec::new()));
         ctrl
@@ -452,6 +483,7 @@ impl WallpaperController {
                 .map(|f| {
                     let mut m = BTreeMap::new();
                     m.insert("name".to_owned(), Value::from(f.name.as_str()));
+                    m.insert("count".to_owned(), Value::from(f.image_count));
                     m.insert("active".to_owned(), Value::Bool(f.name == g.active_folder));
                     Value::Map(m)
                 })
@@ -463,7 +495,7 @@ impl WallpaperController {
     }
 
     fn publish_items(&self) {
-        let list = {
+        let (count, list) = {
             let g = self.inner.borrow();
             let vals: Vec<Value> = g
                 .items
@@ -483,8 +515,9 @@ impl WallpaperController {
                     Value::Map(m)
                 })
                 .collect();
-            Value::List(vals)
+            (vals.len(), Value::List(vals))
         };
+        self.bus.set("wallpaper.active_count", count);
         self.bus.set("wallpaper.items", list);
     }
 
@@ -652,6 +685,48 @@ mod tests {
     }
 
     #[test]
+    fn clipboard_controller_preserves_u64_ids_above_i64_max() {
+        let bus = StateBus::new();
+        let (tx, rx) = async_channel::unbounded();
+        let ov = OverlayCoordinator::new();
+        let ctrl = ClipboardController::new(bus.clone(), tx, Rc::new(|_| {}), ov);
+        ctrl.register_actions();
+
+        let big_id: u64 = 10_782_484_708_718_447_193;
+        assert!(big_id > i64::MAX as u64);
+
+        ctrl.update_entries(vec![ClipboardEntry {
+            id: big_id,
+            content: ClipboardContent::Image {
+                path: PathBuf::from("/tmp/big.png"),
+                mime: "image/png".to_owned(),
+                bytes: 39 * 1024,
+            },
+            copied_at: 300,
+        }]);
+
+        let items = bus.get("clipboard.items");
+        let first = &items.as_list().unwrap()[0];
+        let id_val = first.get_dotted("id").unwrap().clone();
+        assert_eq!(id_val, Value::from(big_id.to_string()));
+        assert_eq!(first.get_dotted("title"), Some(&Value::from("Image (PNG)")));
+        assert_eq!(first.get_dotted("meta"), Some(&Value::from("39 KB")));
+
+        bus.dispatch("clipboard.copy", std::slice::from_ref(&id_val))
+            .unwrap();
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            ClipboardCommand::CopyEntry(id) if id == big_id
+        ));
+
+        bus.dispatch("clipboard.delete", &[id_val]).unwrap();
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            ClipboardCommand::DeleteEntry(id) if id == big_id
+        ));
+    }
+
+    #[test]
     fn wallpaper_controller_publishes_folders_and_items() {
         let bus = StateBus::new();
         let (worker, _lazy, _ev_rx) = crate::wallpaper::create_worker_lazy(Default::default());
@@ -676,6 +751,12 @@ mod tests {
         ctrl.set_active_wallpaper(Path::new("/pics/Anime/sky.png"));
 
         assert_eq!(bus.get("wallpaper.active_folder"), Value::from("Anime"));
+        assert_eq!(bus.get("wallpaper.active_count"), Value::Int(1));
+        let folders = bus.get("wallpaper.folders");
+        assert_eq!(
+            folders.as_list().unwrap()[0].get_dotted("count"),
+            Some(&Value::Int(2))
+        );
         let items = bus.get("wallpaper.items");
         let first = &items.as_list().unwrap()[0];
         assert_eq!(first.get_dotted("thumb_path"), Some(&Value::from("/cache/sky_thumb.png")));

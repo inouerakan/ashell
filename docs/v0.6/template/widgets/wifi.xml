@@ -21,27 +21,34 @@
   <state name="pending_ssid" default="''" />
   <bind key="Escape" action="overlay.close()" />
 
-  <box orientation="vertical" class="panel-surface" spacing="12" width="360">
-    <PanelHeader title="Wi-Fi" subtitle="{{ wifi.enabled ? 'Aktif' : 'Nonaktif' }}">
+  <box orientation="vertical" class="panel-surface" spacing="12" width="380">
+    <PanelHeader title="Wi-Fi" subtitle="{{ wifi.enabled ? ((wifi.other_networks | len) + ' networks') : 'Nonaktif' }}">
+      <button class="toggle-pill"
+              class:active="wifi.enabled"
+              tooltip="Toggle Wi-Fi"
+              on:click="wifi.toggle()">
+        <label text="{{ wifi.enabled ? 'ON' : 'OFF' }}" />
+      </button>
       <button class="circle-btn" tooltip="Scan ulang" if="wifi.enabled" on:click="wifi.scan()">
         <icon name="view-refresh-symbolic" size="15" />
       </button>
-      <switch active="wifi.enabled" on:toggle="wifi.toggle()" />
     </PanelHeader>
 
     <if test="wifi.connected">
-      <BentoCard title="{{ wifi.ssid }}" subtitle="{{ wifi.signal }}%" accent="sky">
-        <box spacing="8" valign="center">
-          <box class="icon-badge" halign="center" valign="center" hexpand="false" vexpand="false">
+      <BentoCard accent="sky">
+        <box spacing="10" valign="center">
+          <box class="icon-badge round" halign="center" valign="center" hexpand="false" vexpand="false">
             <icon name="{{ wifi.icon }}" size="16" hexpand="true" vexpand="true" halign="center" valign="center" />
           </box>
-          <label text="{{ wifi.security | default('Open') }}" class="status-pill sage" />
-          <box hexpand="true" />
-          <button class="pill-btn danger" on:click="wifi.disconnect()">
-            <label text="Putuskan" />
+          <box orientation="vertical" spacing="1" hexpand="true" valign="center">
+            <label text="{{ wifi.ssid }}" class="bento-title" halign="start" ellipsize="end" />
+            <label text="Connected • {{ wifi.signal }}% • {{ wifi.security | default('Open') }}" class="bento-sub" halign="start" ellipsize="end" />
+          </box>
+          <button class="hero-action-btn" on:click="wifi.disconnect()">
+            <label text="Disconnect" />
           </button>
-          <button class="ink-cta danger" on:click="wifi.forget(wifi.ssid)">
-            <label text="Lupakan" />
+          <button class="row-close-btn hero-forget" halign="center" valign="center" hexpand="false" vexpand="false" width="26" height="26" tooltip="Lupakan jaringan" on:click="wifi.forget(wifi.ssid)">
+            <icon name="window-close-symbolic" size="11" />
           </button>
         </box>
       </BentoCard>
@@ -70,16 +77,17 @@
       </BentoCard>
     </if>
 
-    <if test="wifi.enabled">
+    <if test="wifi.enabled &amp;&amp; (wifi.other_networks | len) == 0">
+      <label class="empty-state" text="Tidak ada jaringan Wi-Fi lain" halign="center" />
+    </if>
+
+    <if test="wifi.enabled &amp;&amp; (wifi.other_networks | len) &gt; 0">
       <scroll max-height="276">
-        <list each="net in wifi.networks" key="net.ssid" item-height="54">
+        <list each="net in wifi.other_networks" key="net.ssid" item-height="56">
           <button class="row-item"
-                  class:active="net.ssid == wifi.ssid"
                   on:click="net.saved || net.security == '' ? wifi.connect(net.ssid) : state.set('pending_ssid', net.ssid)">
             <box spacing="10" valign="center">
-              <box class="icon-badge"
-                   class:badge-sage="net.ssid == wifi.ssid"
-                   halign="center" valign="center" hexpand="false" vexpand="false">
+              <box class="icon-badge round" halign="center" valign="center" hexpand="false" vexpand="false">
                 <icon name="{{ net.icon }}" size="16" hexpand="true" vexpand="true" halign="center" valign="center" />
               </box>
               <box orientation="vertical" spacing="2" hexpand="true">
@@ -90,7 +98,6 @@
                   <icon if="net.secured &amp;&amp; !net.saved" name="channel-secure-symbolic" size="11" />
                 </box>
               </box>
-              <box class="select-dot" class:active="net.ssid == wifi.ssid" />
             </box>
           </button>
         </list>

@@ -8,11 +8,11 @@
         layer="overlay"
         anchor="top right"
         follow-bar="true"
-        bar-gap="10"
+        bar-gap="8"
         margin-right="12"
         exclusive="false"
         keyboard="none"
-        visible="notifications.toasts | len > 0"
+        visible="notifications.active_count &gt; 0"
         anim-in="bar-auto"
         anim-out="bar-auto">
   <box orientation="vertical" spacing="8" width="340">
@@ -20,11 +20,12 @@
       <box orientation="vertical"
            class="toast-card"
            class:critical="t.urgency == 'critical'"
+           class:exiting="t.exiting"
            spacing="4">
         <box spacing="8" valign="center">
           <icon name="{{ t.icon | default('dialog-information-symbolic') }}" size="16" />
           <label class="toast-title" text="{{ t.summary | truncate(36) }}" hexpand="true" halign="start" ellipsize="end" />
-          <button class="circle-btn toast-close" on:click="notifications.dismiss(t.id)">
+          <button class="circle-btn toast-close" halign="center" valign="center" hexpand="false" vexpand="false" on:click="notifications.dismiss(t.id)">
             <icon name="window-close-symbolic" size="12" />
           </button>
         </box>

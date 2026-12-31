@@ -19,42 +19,42 @@
         anim-out="shader('pop-burst.glsl', duration: 390ms)">
   <bind key="Escape" action="overlay.close()" />
 
-  <box orientation="vertical" class="panel-surface" spacing="12" width="320">
-    <PanelHeader title="Screenshot" subtitle="Niri capture" />
+  <box orientation="vertical" class="panel-surface" spacing="12" width="330">
+    <PanelHeader title="Screenshot" subtitle="Salin ke clipboard &amp; simpan ke disk" />
 
     <box orientation="vertical" spacing="8">
       <button class="row-item" on:click="niri.screenshot('area')">
-        <box spacing="10" valign="center">
-          <box class="icon-badge badge-sky" halign="center" valign="center" hexpand="false" vexpand="false">
+        <box spacing="12" valign="center">
+          <box class="icon-badge round badge-sky" halign="center" valign="center" hexpand="false" vexpand="false">
             <icon name="selection-mode-symbolic" size="16" hexpand="true" vexpand="true" halign="center" valign="center" />
           </box>
           <box orientation="vertical" spacing="1" hexpand="true">
             <label text="Area Pilihan" class="row-title" halign="start" />
-            <label text="Pilih area bebas di layar" class="bento-sub" halign="start" />
+            <label text="Pilih area, jendela, atau layar" class="bento-sub" halign="start" />
           </box>
         </box>
       </button>
 
       <button class="row-item" on:click="niri.screenshot('window')">
-        <box spacing="10" valign="center">
-          <box class="icon-badge badge-sage" halign="center" valign="center" hexpand="false" vexpand="false">
+        <box spacing="12" valign="center">
+          <box class="icon-badge round badge-sage" halign="center" valign="center" hexpand="false" vexpand="false">
             <icon name="focus-windows-symbolic" size="16" hexpand="true" vexpand="true" halign="center" valign="center" />
           </box>
           <box orientation="vertical" spacing="1" hexpand="true">
-            <label text="Jendela Aktif" class="row-title" halign="start" />
+            <label text="Window Aktif" class="row-title" halign="start" />
             <label text="Tangkap jendela yang sedang fokus" class="bento-sub" halign="start" />
           </box>
         </box>
       </button>
 
       <button class="row-item" on:click="niri.screenshot('screen')">
-        <box spacing="10" valign="center">
-          <box class="icon-badge badge-peach" halign="center" valign="center" hexpand="false" vexpand="false">
+        <box spacing="12" valign="center">
+          <box class="icon-badge round badge-peach" halign="center" valign="center" hexpand="false" vexpand="false">
             <icon name="video-display-symbolic" size="16" hexpand="true" vexpand="true" halign="center" valign="center" />
           </box>
           <box orientation="vertical" spacing="1" hexpand="true">
-            <label text="Seluruh Layar" class="row-title" halign="start" />
-            <label text="Tangkap satu monitor penuh" class="bento-sub" halign="start" />
+            <label text="Full Screen" class="row-title" halign="start" />
+            <label text="Tangkap seluruh layar aktif" class="bento-sub" halign="start" />
           </box>
         </box>
       </button>
