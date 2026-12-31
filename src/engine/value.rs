@@ -206,7 +206,7 @@ impl Value {
                 if let Some(i) = n.as_i64() {
                     Self::Int(i)
                 } else if let Some(u) = n.as_u64() {
-                    i64::try_from(u).map_or_else(|_| Self::Float(u as f64), Self::Int)
+                    i64::try_from(u).map_or(Self::Float(u as f64), Self::Int)
                 } else {
                     Self::Float(n.as_f64().unwrap_or(0.0))
                 }
@@ -260,13 +260,13 @@ impl From<u32> for Value {
 
 impl From<u64> for Value {
     fn from(v: u64) -> Self {
-        i64::try_from(v).map_or_else(|_| Self::Float(v as f64), Self::Int)
+        i64::try_from(v).map_or(Self::Float(v as f64), Self::Int)
     }
 }
 
 impl From<usize> for Value {
     fn from(v: usize) -> Self {
-        i64::try_from(v).map_or_else(|_| Self::Float(v as f64), Self::Int)
+        i64::try_from(v).map_or(Self::Float(v as f64), Self::Int)
     }
 }
 
