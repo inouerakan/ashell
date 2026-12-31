@@ -274,6 +274,7 @@ impl Default for ClockModuleConfig {
 }
 
 impl ClockModuleConfig {
+    #[allow(dead_code)]
     pub fn needs_seconds(&self) -> bool {
         self.show_seconds
             || ["%S", "%T", "%X", "%r", "%s"]
@@ -281,6 +282,7 @@ impl ClockModuleConfig {
                 .any(|tok| self.format_time.contains(tok))
     }
 
+    #[allow(dead_code)]
     pub fn effective_time_format(&self) -> String {
         if self.show_seconds
             && !["%S", "%T", "%X", "%r", "%s"]
@@ -476,6 +478,7 @@ impl BarConfig {
         }
     }
 
+    #[allow(dead_code)]
     pub fn effective_margins(&self) -> (i32, i32, i32, i32) {
         if self.floating.enabled {
             (

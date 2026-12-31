@@ -1,0 +1,395 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           elementFormDefault="qualified">
+
+  <!-- Common attribute group shared by widgets -->
+  <xs:attributeGroup name="UniversalAttrs">
+    <xs:attribute name="id" type="xs:string"/>
+    <xs:attribute name="class" type="xs:string"/>
+    <xs:attribute name="if" type="xs:string"/>
+    <xs:attribute name="tooltip" type="xs:string"/>
+    <xs:attribute name="halign" type="AlignType"/>
+    <xs:attribute name="valign" type="AlignType"/>
+    <xs:attribute name="hexpand" type="xs:boolean"/>
+    <xs:attribute name="vexpand" type="xs:boolean"/>
+    <xs:attribute name="width" type="xs:integer"/>
+    <xs:attribute name="height" type="xs:integer"/>
+    <xs:attribute name="margin" type="xs:integer"/>
+    <xs:attribute name="margin-top" type="xs:integer"/>
+    <xs:attribute name="margin-bottom" type="xs:integer"/>
+    <xs:attribute name="margin-left" type="xs:integer"/>
+    <xs:attribute name="margin-right" type="xs:integer"/>
+    <xs:attribute name="slot" type="xs:string"/>
+    <!-- Allow reactive class:* (urn:shellie:class) and event on:* (urn:shellie:on) without false errors -->
+    <xs:anyAttribute namespace="##other" processContents="lax"/>
+  </xs:attributeGroup>
+
+  <xs:simpleType name="AlignType">
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="fill"/>
+      <xs:enumeration value="start"/>
+      <xs:enumeration value="center"/>
+      <xs:enumeration value="end"/>
+      <xs:enumeration value="baseline"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="OrientationType">
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="horizontal"/>
+      <xs:enumeration value="vertical"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="LayerType">
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="background"/>
+      <xs:enumeration value="bottom"/>
+      <xs:enumeration value="top"/>
+      <xs:enumeration value="overlay"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="KeyboardModeType">
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="none"/>
+      <xs:enumeration value="on-demand"/>
+      <xs:enumeration value="exclusive"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="EllipsizeType">
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="none"/>
+      <xs:enumeration value="start"/>
+      <xs:enumeration value="middle"/>
+      <xs:enumeration value="end"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="ScrollPolicyType">
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="always"/>
+      <xs:enumeration value="automatic"/>
+      <xs:enumeration value="never"/>
+      <xs:enumeration value="external"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="FitType">
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="cover"/>
+      <xs:enumeration value="contain"/>
+      <xs:enumeration value="fill"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="FormatType">
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="text"/>
+      <xs:enumeration value="json"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <!-- Container content group (allows custom PascalCase components via ##any lax) -->
+  <xs:group name="WidgetContent">
+    <xs:choice>
+      <xs:element ref="state"/>
+      <xs:element ref="bind"/>
+      <xs:element ref="source"/>
+      <xs:element ref="box"/>
+      <xs:element ref="centerbox"/>
+      <xs:element ref="overlay"/>
+      <xs:element ref="scroll"/>
+      <xs:element ref="grid"/>
+      <xs:element ref="stack"/>
+      <xs:element ref="anim"/>
+      <xs:element ref="indicator"/>
+      <xs:element ref="label"/>
+      <xs:element ref="icon"/>
+      <xs:element ref="image"/>
+      <xs:element ref="button"/>
+      <xs:element ref="slider"/>
+      <xs:element ref="switch"/>
+      <xs:element ref="entry"/>
+      <xs:element ref="progress"/>
+      <xs:element ref="separator"/>
+      <xs:element ref="if"/>
+      <xs:element ref="for"/>
+      <xs:element ref="list"/>
+      <xs:element ref="slot"/>
+      <xs:element ref="BentoCard"/>
+      <xs:element ref="PanelHeader"/>
+    </xs:choice>
+  </xs:group>
+
+  <!-- Top-level roots -->
+  <xs:element name="window">
+    <xs:complexType>
+      <xs:group ref="WidgetContent" minOccurs="0" maxOccurs="unbounded"/>
+      <xs:attributeGroup ref="UniversalAttrs"/>
+      <xs:attribute name="name" type="xs:string" use="required"/>
+      <xs:attribute name="output" type="xs:string" default="all"/>
+      <xs:attribute name="layer" type="LayerType" default="top"/>
+      <xs:attribute name="anchor" type="xs:string"/>
+      <xs:attribute name="exclusive" type="xs:boolean" default="false"/>
+      <xs:attribute name="follow-bar" type="xs:boolean" default="false"/>
+      <xs:attribute name="bar-gap" type="xs:integer" default="8"/>
+      <xs:attribute name="keyboard" type="KeyboardModeType" default="none"/>
+      <xs:attribute name="visible" type="xs:string"/>
+      <xs:attribute name="overlay-group" type="xs:boolean" default="false"/>
+      <xs:attribute name="lazy-mount" type="xs:boolean" default="true"/>
+      <xs:attribute name="anim-in" type="xs:string"/>
+      <xs:attribute name="anim-out" type="xs:string"/>
+      <xs:attribute name="stagger" type="xs:boolean" default="false"/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="component">
+    <xs:complexType>
+      <xs:group ref="WidgetContent" minOccurs="0" maxOccurs="unbounded"/>
+      <xs:attribute name="name" type="xs:string" use="required"/>
+      <xs:attribute name="props" type="xs:string"/>
+      <xs:anyAttribute namespace="##other" processContents="lax"/>
+    </xs:complexType>
+  </xs:element>
+
+  <!-- Declarations: local state, keybind, external source -->
+  <xs:element name="state">
+    <xs:complexType>
+      <xs:attribute name="name" type="xs:string" use="required"/>
+      <xs:attribute name="default" type="xs:string" use="required"/>
+      <xs:attribute name="persist" type="xs:boolean" default="false"/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="bind">
+    <xs:complexType>
+      <xs:attribute name="key" type="xs:string" use="required"/>
+      <xs:attribute name="action" type="xs:string" use="required"/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="source">
+    <xs:complexType>
+      <xs:attribute name="name" type="xs:string" use="required"/>
+      <xs:attribute name="exec" type="xs:string"/>
+      <xs:attribute name="exec-stream" type="xs:string"/>
+      <xs:attribute name="interval" type="xs:string"/>
+      <xs:attribute name="format" type="FormatType" default="text"/>
+      <xs:attribute name="allow-high-freq" type="xs:boolean" default="false"/>
+      <xs:attribute name="timeout" type="xs:string" default="5s"/>
+      <xs:attribute name="pause-when-hidden" type="xs:boolean" default="true"/>
+    </xs:complexType>
+  </xs:element>
+
+  <!-- Layout containers -->
+  <xs:element name="box">
+    <xs:complexType>
+      <xs:group ref="WidgetContent" minOccurs="0" maxOccurs="unbounded"/>
+      <xs:attributeGroup ref="UniversalAttrs"/>
+      <xs:attribute name="orientation" type="OrientationType" default="horizontal"/>
+      <xs:attribute name="spacing" type="xs:integer" default="0"/>
+      <xs:attribute name="homogeneous" type="xs:boolean" default="false"/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="centerbox">
+    <xs:complexType>
+      <xs:group ref="WidgetContent" minOccurs="0" maxOccurs="unbounded"/>
+      <xs:attributeGroup ref="UniversalAttrs"/>
+      <xs:attribute name="orientation" type="OrientationType" default="horizontal"/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="overlay">
+    <xs:complexType>
+      <xs:group ref="WidgetContent" minOccurs="0" maxOccurs="unbounded"/>
+      <xs:attributeGroup ref="UniversalAttrs"/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="scroll">
+    <xs:complexType>
+      <xs:group ref="WidgetContent" minOccurs="0" maxOccurs="unbounded"/>
+      <xs:attributeGroup ref="UniversalAttrs"/>
+      <xs:attribute name="hpolicy" type="ScrollPolicyType" default="never"/>
+      <xs:attribute name="vpolicy" type="ScrollPolicyType" default="automatic"/>
+      <xs:attribute name="max-height" type="xs:integer"/>
+      <xs:attribute name="max-width" type="xs:integer"/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="grid">
+    <xs:complexType>
+      <xs:group ref="WidgetContent" minOccurs="0" maxOccurs="unbounded"/>
+      <xs:attributeGroup ref="UniversalAttrs"/>
+      <xs:attribute name="columns" type="xs:integer"/>
+      <xs:attribute name="row-spacing" type="xs:integer" default="0"/>
+      <xs:attribute name="col-spacing" type="xs:integer" default="0"/>
+      <xs:attribute name="homogeneous" type="xs:boolean" default="false"/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="stack">
+    <xs:complexType>
+      <xs:group ref="WidgetContent" minOccurs="0" maxOccurs="unbounded"/>
+      <xs:attributeGroup ref="UniversalAttrs"/>
+      <xs:attribute name="active" type="xs:string"/>
+      <xs:attribute name="transition" type="xs:string" default="crossfade"/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="anim">
+    <xs:complexType>
+      <xs:group ref="WidgetContent" minOccurs="0" maxOccurs="unbounded"/>
+      <xs:attributeGroup ref="UniversalAttrs"/>
+      <xs:attribute name="visible" type="xs:string"/>
+      <xs:attribute name="in" type="xs:string"/>
+      <xs:attribute name="out" type="xs:string"/>
+      <xs:attribute name="origin" type="xs:string"/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="indicator">
+    <xs:complexType>
+      <xs:attributeGroup ref="UniversalAttrs"/>
+      <xs:attribute name="target" type="xs:string" default=".active"/>
+      <xs:attribute name="spring" type="xs:string" default="snappy"/>
+      <xs:attribute name="stretch" type="xs:decimal" default="0.16"/>
+    </xs:complexType>
+  </xs:element>
+
+  <!-- Leaf & interactive widgets -->
+  <xs:element name="label">
+    <xs:complexType>
+      <xs:attributeGroup ref="UniversalAttrs"/>
+      <xs:attribute name="text" type="xs:string" use="required"/>
+      <xs:attribute name="ellipsize" type="EllipsizeType" default="none"/>
+      <xs:attribute name="max-chars" type="xs:integer"/>
+      <xs:attribute name="wrap" type="xs:boolean" default="false"/>
+      <xs:attribute name="markup" type="xs:boolean" default="false"/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="icon">
+    <xs:complexType>
+      <xs:attributeGroup ref="UniversalAttrs"/>
+      <xs:attribute name="name" type="xs:string" use="required"/>
+      <xs:attribute name="size" type="xs:integer" default="16"/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="image">
+    <xs:complexType>
+      <xs:attributeGroup ref="UniversalAttrs"/>
+      <xs:attribute name="src" type="xs:string" use="required"/>
+      <xs:attribute name="fit" type="FitType" default="cover"/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="button">
+    <xs:complexType>
+      <xs:group ref="WidgetContent" minOccurs="0" maxOccurs="unbounded"/>
+      <xs:attributeGroup ref="UniversalAttrs"/>
+      <xs:attribute name="disabled" type="xs:string"/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="slider">
+    <xs:complexType>
+      <xs:attributeGroup ref="UniversalAttrs"/>
+      <xs:attribute name="min" type="xs:decimal" default="0"/>
+      <xs:attribute name="max" type="xs:decimal" default="100"/>
+      <xs:attribute name="step" type="xs:decimal" default="1"/>
+      <xs:attribute name="value" type="xs:string" use="required"/>
+      <xs:attribute name="orientation" type="OrientationType" default="horizontal"/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="switch">
+    <xs:complexType>
+      <xs:attributeGroup ref="UniversalAttrs"/>
+      <xs:attribute name="active" type="xs:string" use="required"/>
+      <xs:attribute name="disabled" type="xs:string"/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="entry">
+    <xs:complexType>
+      <xs:attributeGroup ref="UniversalAttrs"/>
+      <xs:attribute name="placeholder" type="xs:string"/>
+      <xs:attribute name="text" type="xs:string"/>
+      <xs:attribute name="password" type="xs:boolean" default="false"/>
+      <xs:attribute name="autofocus" type="xs:boolean" default="false"/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="progress">
+    <xs:complexType>
+      <xs:attributeGroup ref="UniversalAttrs"/>
+      <xs:attribute name="value" type="xs:string" use="required"/>
+      <xs:attribute name="orientation" type="OrientationType" default="horizontal"/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="separator">
+    <xs:complexType>
+      <xs:attributeGroup ref="UniversalAttrs"/>
+      <xs:attribute name="orientation" type="OrientationType" default="horizontal"/>
+    </xs:complexType>
+  </xs:element>
+
+  <!-- Control flow & slots -->
+  <xs:element name="if">
+    <xs:complexType>
+      <xs:group ref="WidgetContent" minOccurs="0" maxOccurs="unbounded"/>
+      <xs:attribute name="test" type="xs:string" use="required"/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="for">
+    <xs:complexType>
+      <xs:group ref="WidgetContent" minOccurs="0" maxOccurs="unbounded"/>
+      <xs:attribute name="each" type="xs:string" use="required"/>
+      <xs:attribute name="key" type="xs:string"/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="list">
+    <xs:complexType>
+      <xs:group ref="WidgetContent" minOccurs="0" maxOccurs="unbounded"/>
+      <xs:attributeGroup ref="UniversalAttrs"/>
+      <xs:attribute name="each" type="xs:string" use="required"/>
+      <xs:attribute name="key" type="xs:string" use="required"/>
+      <xs:attribute name="item-height" type="xs:integer"/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="slot">
+    <xs:complexType>
+      <xs:attribute name="name" type="xs:string"/>
+    </xs:complexType>
+  </xs:element>
+
+  <!-- Built-in reusable components shipped in components/*.xml -->
+  <xs:element name="BentoCard">
+    <xs:complexType>
+      <xs:group ref="WidgetContent" minOccurs="0" maxOccurs="unbounded"/>
+      <xs:attributeGroup ref="UniversalAttrs"/>
+      <xs:attribute name="title" type="xs:string"/>
+      <xs:attribute name="subtitle" type="xs:string"/>
+      <xs:attribute name="accent" type="xs:string"/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="PanelHeader">
+    <xs:complexType>
+      <xs:group ref="WidgetContent" minOccurs="0" maxOccurs="unbounded"/>
+      <xs:attributeGroup ref="UniversalAttrs"/>
+      <xs:attribute name="title" type="xs:string" use="required"/>
+      <xs:attribute name="subtitle" type="xs:string"/>
+    </xs:complexType>
+  </xs:element>
+
+</xs:schema>

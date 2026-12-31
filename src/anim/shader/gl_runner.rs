@@ -513,7 +513,7 @@ unsafe fn upload_rgba_texture(
 }
 
 /// Attempts real OpenGL ES 3.0 shader compilation against a transient Mesa surfaceless EGL
-/// context (used by `ashell validate` to catch GLSL syntax/type errors offline).
+/// context (used by `shellie validate` to catch GLSL syntax/type errors offline).
 /// Returns `None` if surfaceless EGL is unavailable on the host, or `Some(Ok(()))` / `Some(Err(log))`.
 pub fn try_compile_headless_gles3(
     user_snippet: &str,
@@ -706,6 +706,8 @@ mod tests {
             "pixel-dissolve.glsl",
             "crt-collapse.glsl",
             "soft-wipe.glsl",
+            "silk-bloom.glsl",
+            "pop-burst.glsl",
         ];
         for name in names {
             let src = super::super::builtins::get_builtin(name).unwrap();
@@ -869,6 +871,8 @@ mod tests {
                 "pixel-dissolve.glsl",
                 "crt-collapse.glsl",
                 "soft-wipe.glsl",
+                "silk-bloom.glsl",
+                "pop-burst.glsl",
             ];
 
             // 1) Broken shader must fail with remapped user line number and zero leaked GL objects.

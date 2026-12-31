@@ -1,5 +1,5 @@
 /* =========================================================
-   ashell Design Tokens — Soft Pastel Bento
+   shellie Design Tokens — Soft Pastel Bento
    Referensi: docs/DESIGN.md & docs/references/ui-style-reference.png
    ========================================================= */
 
@@ -28,18 +28,18 @@
 @define-color accent_lavender   #C5B8DE;  /* Tag tambahan / badge khusus */
 
 /* Base windows */
-window.ashell-window,
-window.ashell-picker-window,
-window.ashell-wifi-window,
-window.ashell-clipboard-window,
-window.ashell-screenshot-window,
-window.ashell-control-center-window,
-window.ashell-bluetooth-window,
-window.ashell-session-window,
-window.ashell-launcher-window,
-window.ashell-notifications-window,
-window.ashell-toast-window,
-window.ashell-osd-window {
+window.shellie-window,
+window.shellie-picker-window,
+window.shellie-wifi-window,
+window.shellie-clipboard-window,
+window.shellie-screenshot-window,
+window.shellie-control-center-window,
+window.shellie-bluetooth-window,
+window.shellie-session-window,
+window.shellie-launcher-window,
+window.shellie-notifications-window,
+window.shellie-toast-window,
+window.shellie-osd-window {
   background-color: transparent;
   color: @ink_primary;
   font-family: "Inter", "Plus Jakarta Sans", "Noto Sans", sans-serif;

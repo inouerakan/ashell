@@ -70,7 +70,7 @@ pub fn cache_dir() -> Option<PathBuf> {
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?;
-    Some(base.join("ashell/thumbnails"))
+    Some(base.join("shellie/thumbnails"))
 }
 
 pub fn is_supported_image(path: &Path) -> bool {
@@ -281,7 +281,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("ashell_scan_test_{name}_{nanos}"));
+        let dir = std::env::temp_dir().join(format!("shellie_scan_test_{name}_{nanos}"));
         fs::create_dir_all(&dir).unwrap();
         dir
     }

@@ -21,7 +21,7 @@ pub fn spawn_event_stream(tx: Sender<IpcMessage>) {
         .spawn(move || run_event_loop(tx));
 
     if let Err(err) = result {
-        eprintln!("ashell: failed to spawn niri-ipc thread: {err}");
+        eprintln!("shellie: failed to spawn niri-ipc thread: {err}");
     }
 }
 
@@ -30,7 +30,7 @@ fn run_event_loop(tx: Sender<IpcMessage>) {
 
     loop {
         let Some(socket_path) = env::var_os("NIRI_SOCKET") else {
-            eprintln!("ashell: NIRI_SOCKET is not set; retrying...");
+            eprintln!("shellie: NIRI_SOCKET is not set; retrying...");
             if tx.send_blocking(IpcMessage::Disconnected).is_err() {
                 return;
             }
@@ -41,7 +41,7 @@ fn run_event_loop(tx: Sender<IpcMessage>) {
         let mut stream = match UnixStream::connect(&socket_path) {
             Ok(s) => s,
             Err(err) => {
-                eprintln!("ashell: failed to connect to NIRI_SOCKET: {err}");
+                eprintln!("shellie: failed to connect to NIRI_SOCKET: {err}");
                 if tx.send_blocking(IpcMessage::Disconnected).is_err() {
                     return;
                 }
@@ -52,7 +52,7 @@ fn run_event_loop(tx: Sender<IpcMessage>) {
         };
 
         if let Err(err) = stream.write_all(b"\"EventStream\"\n").and_then(|()| stream.flush()) {
-            eprintln!("ashell: failed to request EventStream: {err}");
+            eprintln!("shellie: failed to request EventStream: {err}");
             thread::sleep(backoff);
             backoff = (backoff * 2).min(MAX_BACKOFF);
             continue;
@@ -63,7 +63,7 @@ fn run_event_loop(tx: Sender<IpcMessage>) {
 
         match reader.read_line(&mut line) {
             Ok(0) => {
-                eprintln!("ashell: NIRI_SOCKET closed during EventStream handshake");
+                eprintln!("shellie: NIRI_SOCKET closed during EventStream handshake");
                 thread::sleep(backoff);
                 backoff = (backoff * 2).min(MAX_BACKOFF);
                 continue;
@@ -73,20 +73,20 @@ fn run_event_loop(tx: Sender<IpcMessage>) {
                     backoff = INITIAL_BACKOFF;
                 }
                 Ok(v) => {
-                    eprintln!("ashell: unexpected EventStream reply: {v}");
+                    eprintln!("shellie: unexpected EventStream reply: {v}");
                     thread::sleep(backoff);
                     backoff = (backoff * 2).min(MAX_BACKOFF);
                     continue;
                 }
                 Err(err) => {
-                    eprintln!("ashell: invalid EventStream handshake JSON: {err}");
+                    eprintln!("shellie: invalid EventStream handshake JSON: {err}");
                     thread::sleep(backoff);
                     backoff = (backoff * 2).min(MAX_BACKOFF);
                     continue;
                 }
             },
             Err(err) => {
-                eprintln!("ashell: error reading EventStream handshake: {err}");
+                eprintln!("shellie: error reading EventStream handshake: {err}");
                 thread::sleep(backoff);
                 backoff = (backoff * 2).min(MAX_BACKOFF);
                 continue;
@@ -97,7 +97,7 @@ fn run_event_loop(tx: Sender<IpcMessage>) {
             line.clear();
             match reader.read_line(&mut line) {
                 Ok(0) => {
-                    eprintln!("ashell: NIRI_SOCKET stream ended; reconnecting...");
+                    eprintln!("shellie: NIRI_SOCKET stream ended; reconnecting...");
                     if tx.send_blocking(IpcMessage::Disconnected).is_err() {
                         return;
                     }
@@ -111,11 +111,11 @@ fn run_event_loop(tx: Sender<IpcMessage>) {
                     }
                     Ok(None) => {}
                     Err(err) => {
-                        eprintln!("ashell: failed to parse Niri event: {err}");
+                        eprintln!("shellie: failed to parse Niri event: {err}");
                     }
                 },
                 Err(err) => {
-                    eprintln!("ashell: error reading from NIRI_SOCKET: {err}");
+                    eprintln!("shellie: error reading from NIRI_SOCKET: {err}");
                     if tx.send_blocking(IpcMessage::Disconnected).is_err() {
                         return;
                     }
@@ -138,12 +138,12 @@ pub enum ScreenshotMode {
 
 fn send_action(payload: Value, label: &str) {
     let Some(socket_path) = env::var_os("NIRI_SOCKET") else {
-        eprintln!("ashell: cannot send {label}, NIRI_SOCKET is not set");
+        eprintln!("shellie: cannot send {label}, NIRI_SOCKET is not set");
         return;
     };
 
     let Ok(mut stream) = UnixStream::connect(&socket_path) else {
-        eprintln!("ashell: failed to connect to NIRI_SOCKET for {label}");
+        eprintln!("shellie: failed to connect to NIRI_SOCKET for {label}");
         return;
     };
 
@@ -153,14 +153,14 @@ fn send_action(payload: Value, label: &str) {
     if let Ok(mut encoded) = serde_json::to_vec(&payload) {
         encoded.push(b'\n');
         if let Err(err) = stream.write_all(&encoded).and_then(|()| stream.flush()) {
-            eprintln!("ashell: failed to send {label} action: {err}");
+            eprintln!("shellie: failed to send {label} action: {err}");
             return;
         }
 
         let mut reader = BufReader::new(stream);
         let mut reply = String::new();
         if let Err(err) = reader.read_line(&mut reply) {
-            eprintln!("ashell: failed to read {label} reply: {err}");
+            eprintln!("shellie: failed to read {label} reply: {err}");
         }
     }
 }

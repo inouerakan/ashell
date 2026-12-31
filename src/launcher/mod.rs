@@ -118,7 +118,7 @@ fn frecency_path() -> Option<PathBuf> {
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
-    Some(base.join("ashell/launcher.json"))
+    Some(base.join("shellie/launcher.json"))
 }
 
 pub fn load_frecency() -> HashMap<String, u32> {

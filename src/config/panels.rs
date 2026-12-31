@@ -32,6 +32,7 @@ pub enum PanelAnchor {
     Center,
 }
 
+#[allow(dead_code)]
 impl PanelAnchor {
     pub fn origin_x(self) -> f32 {
         match self {
@@ -187,6 +188,7 @@ impl WallpaperPanelConfig {
         expanded.is_dir().then_some(expanded)
     }
 
+    #[allow(dead_code)]
     pub fn effective_thumb_height(&self) -> i32 {
         let cols = self.columns.max(1) as i32;
         let gap = self.tile_gap_px.max(0);

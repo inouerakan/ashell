@@ -1,0 +1,61 @@
+<!-- shellie-template: v0.6 -->
+<window xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:noNamespaceSchemaLocation="../shellie.xsd"
+        xmlns:class="urn:shellie:class"
+        xmlns:on="urn:shellie:on"
+        name="shellie-notifications"
+        output="focused"
+        layer="overlay"
+        anchor="top right"
+        follow-bar="true"
+        bar-gap="8"
+        margin-right="12"
+        exclusive="false"
+        keyboard="exclusive"
+        overlay-group="true"
+        lazy-mount="true"
+        visible="overlay.active == 'notifications'"
+        anim-in="shader('silk-bloom.glsl', duration: 390ms, origin: 'top right')"
+        anim-out="shader('pop-burst.glsl', duration: 430ms)">
+  <bind key="Escape" action="overlay.close()" />
+
+  <box orientation="vertical" class="panel-surface" spacing="12" width="380">
+    <PanelHeader title="Notifikasi" subtitle="{{ notifications.total }} tersimpan">
+      <button class="pill-btn dnd-btn"
+              class:active="notifications.dnd"
+              tooltip="Do Not Disturb"
+              on:click="notifications.toggle_dnd()">
+        <icon name="{{ notifications.dnd ? 'notifications-disabled-symbolic' : 'preferences-system-notifications-symbolic' }}" size="14" />
+      </button>
+      <button class="pill-btn danger"
+              if="notifications.total > 0"
+              on:click="notifications.clear_all()">
+        <label text="Bersihkan" />
+      </button>
+    </PanelHeader>
+
+    <if test="notifications.total == 0">
+      <label class="empty-state" text="Tidak ada notifikasi baru" halign="center" />
+    </if>
+
+    <if test="notifications.total > 0">
+      <scroll max-height="340">
+        <list each="n in notifications.items" key="n.id" item-height="72">
+          <box orientation="vertical"
+               class="bento-card"
+               class:critical="n.urgency == 2"
+               spacing="4">
+            <box spacing="8" valign="center">
+              <icon name="{{ n.app_icon | default('dialog-information-symbolic') }}" size="16" />
+              <label class="bento-title" text="{{ n.summary | truncate(34) }}" hexpand="true" halign="start" ellipsize="end" />
+              <button class="circle-btn chip danger" on:click="notifications.dismiss(n.id)">
+                <icon name="window-close-symbolic" size="12" />
+              </button>
+            </box>
+            <label if="n.body != ''" class="toast-body" text="{{ n.body | truncate(120) }}" wrap="true" halign="start" />
+          </box>
+        </list>
+      </scroll>
+    </if>
+  </box>
+</window>

@@ -17,7 +17,7 @@ impl WallpaperState {
             .map(PathBuf::from)
             .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
 
-        Some(base.join("ashell/wallpaper.json"))
+        Some(base.join("shellie/wallpaper.json"))
     }
 
     pub fn load() -> Self {
@@ -67,7 +67,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        std::env::temp_dir().join(format!("ashell_state_test_{name}_{nanos}.json"))
+        std::env::temp_dir().join(format!("shellie_state_test_{name}_{nanos}.json"))
     }
 
     #[test]

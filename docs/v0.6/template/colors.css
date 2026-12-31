@@ -1,0 +1,46 @@
+/* shellie-template: v0.6 */
+/* Slate Dark Soft Bento palette — aman ditimpa oleh tool dynamic theming (matugen / wallust). */
+/* Perintah `shellie template reset` tanpa argumen TIDAK menimpa file ini. */
+
+@define-color bg_surface          #32353A;
+@define-color bg_subtle           #3B3E44;
+@define-color bg_elevated         #42464D;
+@define-color bg_muted            #4C5058;
+@define-color surface_recessed    #3B3E44;
+
+@define-color border_hairline     rgba(236, 239, 244, 0.09);
+@define-color border_strong       rgba(236, 239, 244, 0.16);
+
+@define-color ink_primary         #ECEFF4;
+@define-color ink_secondary       #BCC1CA;
+@define-color ink_muted           #989EA8;
+
+/* CTA anchor tokens kept compatible with custom/community widgets */
+@define-color ink_cta             #665C22;
+@define-color ink_cta_hover       #746927;
+@define-color ink_cta_text        #ECEFF4;
+
+/* Muted Dark Pastel semantic accents (WCAG AA >= 4.78:1 with ink_primary) */
+@define-color accent_sky          #2F5E70;
+@define-color accent_sky_hover    #396E82;
+@define-color accent_sage         #41633E;
+@define-color accent_sage_hover   #4C7248;
+@define-color accent_butter       #665C22;
+@define-color accent_butter_hover #746927;
+@define-color accent_peach        #854F3B;
+@define-color accent_coral        #9E3E48;
+@define-color accent_lavender     #5D4E84;
+
+/* Slider fills (brighter than accents for crisp contrast over bg_muted trough) */
+@define-color slider_volume       #6FAEC4;
+@define-color slider_mic          #9B8BC2;
+@define-color slider_brightness   #CFC26B;
+@define-color slider_knob         #ECEFF4;
+
+/* Soft translucent badge & card tints */
+@define-color badge_sky_bg        alpha(#2F5E70, 0.45);
+@define-color badge_sage_bg       alpha(#41633E, 0.48);
+@define-color badge_butter_bg     alpha(#665C22, 0.50);
+@define-color badge_peach_bg      alpha(#854F3B, 0.46);
+@define-color badge_coral_bg      alpha(#9E3E48, 0.28);
+@define-color badge_lavender_bg   alpha(#5D4E84, 0.44);

@@ -35,15 +35,18 @@ pub enum WifiCommand {
 pub enum WifiEvent {
     StatusChanged(WifiStatus),
     ScanStarted {
+        #[allow(dead_code)]
         generation: u64,
     },
     NetworksUpdated {
         generation: u64,
         networks: Vec<WifiNetwork>,
+        #[allow(dead_code)]
         is_final: bool,
     },
     ActionResult {
         ok: bool,
+        #[allow(dead_code)]
         ssid: Option<String>,
         message: Option<String>,
     },

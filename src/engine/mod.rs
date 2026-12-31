@@ -1,6 +1,8 @@
 pub mod bridge;
 pub mod compiler;
+pub mod controllers;
 pub mod expr;
+pub mod image_cache;
 pub mod inspect;
 pub mod lazy;
 pub mod loader;
@@ -9,6 +11,7 @@ pub mod source;
 pub mod state_bus;
 pub mod template;
 pub mod value;
+pub mod window_runtime;
 
 #[allow(unused_imports)]
 pub use expr::{EvalScope, Expr, ExprError, TemplateString};

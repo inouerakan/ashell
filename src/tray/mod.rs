@@ -165,7 +165,7 @@ impl TrayHost {
             |_, _| {},
             |_, name| {
                 eprintln!(
-                    "ashell: nama D-Bus {name} sudah dimiliki proses lain; system tray native dilewati"
+                    "shellie: nama D-Bus {name} sudah dimiliki proses lain; system tray native dilewati"
                 );
             },
         );
@@ -548,9 +548,9 @@ fn parse_sni_properties(bus_name: String, object_path: String, dict: &glib::Vari
 
 fn tray_runtime_dir() -> PathBuf {
     if let Some(runtime) = env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
-        return PathBuf::from(runtime).join("ashell-tray");
+        return PathBuf::from(runtime).join("shellie-tray");
     }
-    PathBuf::from(format!("/tmp/ashell-tray-{}", unsafe { libc::geteuid() }))
+    PathBuf::from(format!("/tmp/shellie-tray-{}", unsafe { libc::geteuid() }))
 }
 
 pub fn sanitize_tray_filename(id: &str, fallback: &str) -> String {

@@ -1,0 +1,61 @@
+<!-- shellie-template: v0.6 -->
+<window xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:noNamespaceSchemaLocation="../shellie.xsd"
+        xmlns:class="urn:shellie:class"
+        xmlns:on="urn:shellie:on"
+        name="shellie-clipboard"
+        output="focused"
+        layer="overlay"
+        anchor="top right"
+        follow-bar="true"
+        bar-gap="8"
+        margin-right="12"
+        exclusive="false"
+        keyboard="exclusive"
+        overlay-group="true"
+        lazy-mount="true"
+        visible="overlay.active == 'clipboard'"
+        anim-in="shader('silk-bloom.glsl', duration: 380ms, origin: 'top right')"
+        anim-out="shader('pop-burst.glsl', duration: 420ms)">
+  <bind key="Escape" action="overlay.close()" />
+
+  <box orientation="vertical" class="panel-surface" spacing="12" width="380">
+    <PanelHeader title="Clipboard" subtitle="{{ clipboard.items | len }} item">
+      <button class="pill-btn danger" if="clipboard.items | len > 0" on:click="clipboard.clear()">
+        <label text="Hapus Semua" />
+      </button>
+    </PanelHeader>
+
+    <entry class="search-input"
+           autofocus="true"
+           placeholder="Cari riwayat salinan..."
+           text="{{ clipboard.query }}"
+           on:change="clipboard.set_query($value)"
+           on:escape="overlay.close()" />
+
+    <if test="clipboard.items | len == 0">
+      <label class="empty-state" text="Riwayat clipboard kosong" halign="center" />
+    </if>
+
+    <if test="clipboard.items | len > 0">
+      <scroll max-height="340">
+        <list each="entry in clipboard.items" key="entry.id" item-height="60">
+          <box spacing="8" class="row-item" valign="center">
+            <button hexpand="true" on:click="clipboard.copy(entry.id)">
+              <box spacing="10" valign="center">
+                <image if="entry.is_image" src="{{ entry.image_path }}" width="72" height="46" fit="cover" class="clip-thumb" />
+                <box if="!entry.is_image" class="circle-btn chip" halign="center" valign="center" hexpand="false" vexpand="false">
+                  <icon name="edit-copy-symbolic" size="14" hexpand="true" vexpand="true" halign="center" valign="center" />
+                </box>
+                <label text="{{ entry.preview | truncate(64) }}" class="row-title" hexpand="true" halign="start" ellipsize="end" />
+              </box>
+            </button>
+            <button class="circle-btn chip danger" on:click="clipboard.delete(entry.id)">
+              <icon name="user-trash-symbolic" size="13" />
+            </button>
+          </box>
+        </list>
+      </scroll>
+    </if>
+  </box>
+</window>

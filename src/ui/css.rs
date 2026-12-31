@@ -1,13 +1,21 @@
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Duration;
 
 use gtk4::gdk;
 use gtk4::gio::{self, FileMonitorEvent, prelude::*};
+use gtk4::glib;
+use gtk4::prelude::WidgetExt;
 
 use crate::config::{BarPosition, Config};
 
 const DEFAULT_CSS: &str = include_str!("../../style.css");
+pub const MAX_CSS_IMPORT_DEPTH: usize = 4;
+const CSS_RELOAD_DEBOUNCE_MS: u64 = 80;
 
 /// Dynamic CSS provider layered above preset & base `style.css` (`PRIORITY_USER + 2`)
 /// so theme colors, fonts, radii, opacities, and bar spacing hot-reload live from `config.json`.
@@ -21,7 +29,7 @@ impl ThemeCss {
         let provider = gtk4::CssProvider::new();
         provider.connect_parsing_error(|_provider, section, err| {
             eprintln!(
-                "ashell: theme override CSS error at line {}: {}",
+                "shellie: theme override CSS error at line {}: {}",
                 section.start_location().lines() + 1,
                 err
             );
@@ -41,8 +49,16 @@ impl ThemeCss {
     }
 
     pub fn apply(&self, config: &Config) {
-        let css = build_theme_override_css(config);
-        self.provider.load_from_string(&css);
+        self.provider
+            .load_from_string(&effective_theme_override_css(config));
+    }
+}
+
+pub fn effective_theme_override_css(config: &Config) -> String {
+    if !config.has_legacy_visual_blocks {
+        String::new()
+    } else {
+        build_theme_override_css(config)
     }
 }
 
@@ -58,7 +74,7 @@ impl PresetCss {
         let provider = gtk4::CssProvider::new();
         provider.connect_parsing_error(|_provider, section, err| {
             eprintln!(
-                "ashell: preset CSS error at line {}: {}",
+                "shellie: preset CSS error at line {}: {}",
                 section.start_location().lines() + 1,
                 err
             );
@@ -417,18 +433,18 @@ pub fn build_theme_override_css(config: &Config) -> String {
 @define-color accent_coral      {accent_coral};
 @define-color accent_lavender   {accent_lavender};
 
-window.ashell-window,
-window.ashell-picker-window,
-window.ashell-wifi-window,
-window.ashell-clipboard-window,
-window.ashell-screenshot-window,
-window.ashell-control-center-window,
-window.ashell-bluetooth-window,
-window.ashell-session-window,
-window.ashell-launcher-window,
-window.ashell-notifications-window,
-window.ashell-toast-window,
-window.ashell-osd-window {{
+window.shellie-window,
+window.shellie-picker-window,
+window.shellie-wifi-window,
+window.shellie-clipboard-window,
+window.shellie-screenshot-window,
+window.shellie-control-center-window,
+window.shellie-bluetooth-window,
+window.shellie-session-window,
+window.shellie-launcher-window,
+window.shellie-notifications-window,
+window.shellie-toast-window,
+window.shellie-osd-window {{
   font-family: {font_family};
   font-size: {sz_bar}px;
   font-weight: {wt_medium};
@@ -759,8 +775,8 @@ button.cc-sink-chip {{
 }
 
 /// Resolves `style.css` in order:
-/// 1. `$XDG_CONFIG_HOME/ashell/style.css`
-/// 2. `~/.config/ashell/style.css`
+/// 1. `$XDG_CONFIG_HOME/shellie/style.css`
+/// 2. `~/.config/shellie/style.css`
 /// 3. `./style.css`
 ///
 /// Returns `None` when none exist so the caller falls back to `DEFAULT_CSS`.
@@ -783,10 +799,10 @@ fn resolve_style_path_from(
 ) -> Option<PathBuf> {
     let mut candidates = Vec::with_capacity(3);
     if let Some(dir) = xdg_config {
-        candidates.push(dir.join("ashell/style.css"));
+        candidates.push(dir.join("shellie/style.css"));
     }
     if let Some(dir) = home {
-        candidates.push(dir.join(".config/ashell/style.css"));
+        candidates.push(dir.join(".config/shellie/style.css"));
     }
     if let Some(dir) = cwd {
         candidates.push(dir.join("style.css"));
@@ -795,40 +811,585 @@ fn resolve_style_path_from(
     candidates.into_iter().find(|p| p.is_file())
 }
 
-fn reload_css(provider: &gtk4::CssProvider, path: &Path) {
-    match fs::read_to_string(path) {
-        Ok(css) => provider.load_from_string(&css),
-        Err(err) => eprintln!("ashell: failed to read {}: {err}", path.display()),
+/// Bundled stylesheet produced by recursively resolving local `@import` directives.
+#[derive(Debug, Clone, Default)]
+pub struct ResolvedCssBundle {
+    pub css: String,
+    pub files: Vec<PathBuf>,
+    pub errors: Vec<String>,
+    pub bg_surface: Option<String>,
+}
+
+/// Flattens local `@import` directives up to [`MAX_CSS_IMPORT_DEPTH`] with cycle protection.
+/// External URLs (`http://`, `https://`, `data:`) and missing files record non-fatal errors
+/// so the remaining stylesheet stays readable and the shell never panics.
+pub fn resolve_css_imports(entry_path: &Path) -> ResolvedCssBundle {
+    let mut bundle = ResolvedCssBundle::default();
+    let mut stack = HashSet::new();
+    let mut included = HashSet::new();
+    let mut out = String::new();
+    expand_css_file(entry_path, 0, &mut stack, &mut included, &mut bundle, &mut out);
+    bundle.bg_surface = extract_define_color(&out, "bg_surface");
+    bundle.css = out;
+    bundle
+}
+
+fn canonical_or_clean(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn expand_css_file(
+    path: &Path,
+    depth: usize,
+    stack: &mut HashSet<PathBuf>,
+    included: &mut HashSet<PathBuf>,
+    bundle: &mut ResolvedCssBundle,
+    out: &mut String,
+) {
+    let key = canonical_or_clean(path);
+    if !bundle.files.iter().any(|p| canonical_or_clean(p) == key) {
+        bundle.files.push(path.to_path_buf());
+    }
+    if stack.contains(&key) {
+        bundle.errors.push(format!(
+            "{}: siklus @import CSS terdeteksi",
+            path.display()
+        ));
+        return;
+    }
+    if included.contains(&key) {
+        return;
+    }
+    let raw = match fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(err) => {
+            bundle
+                .errors
+                .push(format!("gagal membaca {}: {err}", path.display()));
+            return;
+        }
+    };
+    if let Err(err) = crate::preset::validate_css_syntax(path, &raw) {
+        bundle.errors.push(err);
+    }
+
+    stack.insert(key.clone());
+    included.insert(key.clone());
+    let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
+
+    let mut cursor = 0usize;
+    let bytes = raw.as_bytes();
+    let mut in_comment = false;
+    let mut in_string: Option<u8> = None;
+    let mut line = 1usize;
+
+    while cursor < bytes.len() {
+        let ch = bytes[cursor];
+        if in_comment {
+            if ch == b'\n' {
+                line += 1;
+            }
+            if ch == b'*' && cursor + 1 < bytes.len() && bytes[cursor + 1] == b'/' {
+                out.push_str("*/");
+                cursor += 2;
+                in_comment = false;
+            } else {
+                let c = raw[cursor..].chars().next().unwrap();
+                out.push(c);
+                cursor += c.len_utf8();
+            }
+            continue;
+        }
+        if let Some(q) = in_string {
+            if ch == b'\n' {
+                line += 1;
+            }
+            if ch == b'\\' && cursor + 1 < bytes.len() {
+                let start = cursor;
+                cursor += 1;
+                let esc = raw[cursor..].chars().next().unwrap();
+                cursor += esc.len_utf8();
+                out.push_str(&raw[start..cursor]);
+                continue;
+            }
+            let c = raw[cursor..].chars().next().unwrap();
+            out.push(c);
+            cursor += c.len_utf8();
+            if ch == q {
+                in_string = None;
+            }
+            continue;
+        }
+        if ch == b'/' && cursor + 1 < bytes.len() && bytes[cursor + 1] == b'*' {
+            out.push_str("/*");
+            cursor += 2;
+            in_comment = true;
+            continue;
+        }
+        if ch == b'"' || ch == b'\'' {
+            in_string = Some(ch);
+            out.push(ch as char);
+            cursor += 1;
+            continue;
+        }
+        if ch == b'@'
+            && let Some((target, consumed, newlines)) = parse_at_import(&raw[cursor..])
+        {
+            line += newlines;
+            cursor += consumed;
+            let trimmed = target.trim();
+            if trimmed.starts_with("http://")
+                || trimmed.starts_with("https://")
+                || trimmed.starts_with("data:")
+            {
+                bundle.errors.push(format!(
+                    "{}:{line}: @import CSS eksternal tidak didukung ('{trimmed}')",
+                    path.display()
+                ));
+                continue;
+            }
+            if depth >= MAX_CSS_IMPORT_DEPTH {
+                bundle.errors.push(format!(
+                    "{}:{line}: kedalaman @import CSS melebihi batas maksimal {MAX_CSS_IMPORT_DEPTH} ('{trimmed}')",
+                    path.display()
+                ));
+                continue;
+            }
+            let target_path = {
+                let p = Path::new(trimmed);
+                if p.is_absolute() {
+                    p.to_path_buf()
+                } else {
+                    base_dir.join(p)
+                }
+            };
+            if !target_path.is_file() {
+                let tk = canonical_or_clean(&target_path);
+                if !bundle.files.iter().any(|p| canonical_or_clean(p) == tk) {
+                    bundle.files.push(target_path.clone());
+                }
+                bundle.errors.push(format!(
+                    "{}:{line}: file @import CSS tidak ditemukan: {}",
+                    path.display(),
+                    target_path.display()
+                ));
+                continue;
+            }
+            out.push_str(&format!("\n/* @import {} */\n", target_path.display()));
+            expand_css_file(&target_path, depth + 1, stack, included, bundle, out);
+            out.push('\n');
+            continue;
+        }
+        if ch == b'\n' {
+            line += 1;
+        }
+        let c = raw[cursor..].chars().next().unwrap();
+        out.push(c);
+        cursor += c.len_utf8();
+    }
+
+    stack.remove(&key);
+}
+
+/// Parses `@import url("foo.css");`, `@import url('foo.css');`, `@import url(foo.css);`,
+/// `@import "foo.css";`, or `@import 'foo.css';`. Returns `(target, consumed_bytes, newlines)`.
+fn parse_at_import(slice: &str) -> Option<(String, usize, usize)> {
+    let lower_prefix = slice.get(..7)?;
+    if !lower_prefix.eq_ignore_ascii_case("@import") {
+        return None;
+    }
+    let after_kw = slice.get(7..)?;
+    if !after_kw.starts_with(|c: char| c.is_ascii_whitespace()) {
+        return None;
+    }
+    let ws_len = after_kw.len() - after_kw.trim_start().len();
+    let rest = &after_kw[ws_len..];
+    let mut consumed = 7 + ws_len;
+    let (target, tail) = if let Some(url_rest) = rest
+        .get(..4)
+        .filter(|p| p.eq_ignore_ascii_case("url("))
+        .and_then(|_| rest.get(4..))
+    {
+        let close = url_rest.find(')')?;
+        let inner = url_rest[..close].trim();
+        let unquoted = strip_css_quotes(inner);
+        consumed += 4 + close + 1;
+        (unquoted, &url_rest[close + 1..])
+    } else if rest.starts_with('"') || rest.starts_with('\'') {
+        let q = rest.chars().next()?;
+        let inner = &rest[q.len_utf8()..];
+        let close = inner.find(q)?;
+        consumed += q.len_utf8() + close + q.len_utf8();
+        (inner[..close].to_owned(), &inner[close + q.len_utf8()..])
+    } else {
+        return None;
+    };
+
+    let semi_idx = tail.find(';')?;
+    consumed += semi_idx + 1;
+    let newlines = slice[..consumed].bytes().filter(|&b| b == b'\n').count();
+    Some((target, consumed, newlines))
+}
+
+fn strip_css_quotes(raw: &str) -> String {
+    let t = raw.trim();
+    if t.len() >= 2
+        && ((t.starts_with('"') && t.ends_with('"'))
+            || (t.starts_with('\'') && t.ends_with('\'')))
+    {
+        t[1..t.len() - 1].to_owned()
+    } else {
+        t.to_owned()
     }
 }
 
-/// Loads `style.css` using the documented lookup order (falling back to embedded CSS)
-/// and watches the resolved file's parent directory via `gio::FileMonitor` (inotify)
-/// so edits — including atomic rename saves — hot-reload with zero polling.
-///
-/// The returned `FileMonitor` must be kept alive for as long as hot-reload is desired.
-pub fn load_and_watch() -> Option<gio::FileMonitor> {
+/// Extracts the last `@define-color <name> <value>;` value outside CSS comments.
+pub fn extract_define_color(css: &str, name: &str) -> Option<String> {
+    let mut result = None;
+    let mut in_comment = false;
+    let mut chars = css.chars().peekable();
+    let mut line_buf = String::new();
+
+    let flush = |line: &str, out: &mut Option<String>| {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("@define-color") {
+            let mut parts = rest.split_whitespace();
+            if let Some(tok) = parts.next()
+                && tok == name
+            {
+                let value = parts.collect::<Vec<_>>().join(" ");
+                let cleaned = value.trim_end_matches(';').trim();
+                if !cleaned.is_empty() {
+                    *out = Some(cleaned.to_owned());
+                }
+            }
+        }
+    };
+
+    while let Some(ch) = chars.next() {
+        if in_comment {
+            if ch == '*' && chars.peek() == Some(&'/') {
+                chars.next();
+                in_comment = false;
+            }
+            continue;
+        }
+        if ch == '/' && chars.peek() == Some(&'*') {
+            chars.next();
+            in_comment = true;
+            continue;
+        }
+        if ch == ';' || ch == '\n' {
+            flush(&line_buf, &mut result);
+            line_buf.clear();
+        } else {
+            line_buf.push(ch);
+        }
+    }
+    flush(&line_buf, &mut result);
+    result
+}
+
+/// Computes WCAG relative luminance `[0.0, 1.0]` for `#RGB`, `#RRGGBB`, `#RRGGBBAA`,
+/// `rgb(r, g, b)`, or `rgba(r, g, b, a)`.
+pub fn parse_css_color_luminance(raw: &str) -> Option<f64> {
+    let s = raw.trim();
+    let (r, g, b) = if let Some(hex) = s.strip_prefix('#') {
+        match hex.len() {
+            3 | 4 => {
+                let mut it = hex.chars();
+                let rh = u8::from_str_radix(&it.next()?.to_string().repeat(2), 16).ok()?;
+                let gh = u8::from_str_radix(&it.next()?.to_string().repeat(2), 16).ok()?;
+                let bh = u8::from_str_radix(&it.next()?.to_string().repeat(2), 16).ok()?;
+                (rh, gh, bh)
+            }
+            6 | 8 => {
+                let rh = u8::from_str_radix(&hex[0..2], 16).ok()?;
+                let gh = u8::from_str_radix(&hex[2..4], 16).ok()?;
+                let bh = u8::from_str_radix(&hex[4..6], 16).ok()?;
+                (rh, gh, bh)
+            }
+            _ => return None,
+        }
+    } else {
+        let inner = s
+            .strip_prefix("rgba(")
+            .or_else(|| s.strip_prefix("rgb("))
+            .and_then(|t| t.strip_suffix(')'))?;
+        let mut nums = inner.split([',', '/']).map(|p| p.trim().parse::<f64>().ok());
+        let rf = nums.next()??.clamp(0.0, 255.0) as u8;
+        let gf = nums.next()??.clamp(0.0, 255.0) as u8;
+        let bf = nums.next()??.clamp(0.0, 255.0) as u8;
+        (rf, gf, bf)
+    };
+
+    let lin = |c: u8| {
+        let v = f64::from(c) / 255.0;
+        if v <= 0.03928 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    Some(0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b))
+}
+
+/// Queries `xdg-desktop-portal` `org.freedesktop.appearance color-scheme` (`1` = dark, `2` = light),
+/// returning `None` if unavailable or `0` (no preference).
+fn query_portal_prefers_dark() -> Option<bool> {
+    let conn = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE).ok()?;
+    let res = conn
+        .call_sync(
+            Some("org.freedesktop.portal.Desktop"),
+            "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.Settings",
+            "Read",
+            Some(&("org.freedesktop.appearance", "color-scheme").to_variant()),
+            None,
+            gio::DBusCallFlags::NONE,
+            250,
+            gio::Cancellable::NONE,
+        )
+        .ok()?;
+    // Portal returns `(v)` wrapping `u32` (occasionally nested `(vv)` depending on portal build).
+    let outer = res.child_value(0);
+    let inner = outer.as_variant().unwrap_or(outer);
+    let val = inner.as_variant().unwrap_or(inner);
+    match val.get::<u32>() {
+        Some(1) => Some(true),
+        Some(2) => Some(false),
+        _ => None,
+    }
+}
+
+/// Resolves effective dark-mode state from:
+/// 1. `xdg-desktop-portal` `color-scheme`
+/// 2. GTK `gtk-application-prefer-dark-theme`
+/// 3. Relative luminance `< 0.5` of `@bg_surface` from `colors.css`
+pub fn detect_system_prefers_dark(portal_override: Option<bool>, bg_surface: Option<&str>) -> bool {
+    if let Some(p) = portal_override.or_else(query_portal_prefers_dark) {
+        return p;
+    }
+    if let Some(settings) = gtk4::Settings::default()
+        && settings.is_gtk_application_prefer_dark_theme()
+    {
+        return true;
+    }
+    if let Some(lum) = bg_surface.and_then(parse_css_color_luminance) {
+        return lum < 0.5;
+    }
+    false
+}
+
+/// Active D-Bus subscription watching `xdg-desktop-portal` `color-scheme` changes (0 polling).
+pub struct PortalColorSchemeWatcher {
+    _sub: gio::SignalSubscription,
+}
+
+pub fn watch_portal_color_scheme(
+    on_change: impl Fn(Option<bool>) + 'static,
+) -> Option<PortalColorSchemeWatcher> {
+    let conn = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE).ok()?;
+    let cb = Rc::new(on_change);
+    let sub = conn.subscribe_to_signal(
+        Some("org.freedesktop.portal.Desktop"),
+        Some("org.freedesktop.portal.Settings"),
+        Some("SettingChanged"),
+        Some("/org/freedesktop/portal/desktop"),
+        Some("org.freedesktop.appearance"),
+        gio::DBusSignalFlags::NONE,
+        move |sig| {
+            let ns: String = sig.parameters.child_value(0).get().unwrap_or_default();
+            let key: String = sig.parameters.child_value(1).get().unwrap_or_default();
+            if ns == "org.freedesktop.appearance" && key == "color-scheme" {
+                let raw = sig.parameters.child_value(2);
+                let val = raw.as_variant().unwrap_or(raw);
+                let next = match val.get::<u32>() {
+                    Some(1) => Some(true),
+                    Some(2) => Some(false),
+                    _ => None,
+                };
+                cb(next);
+            }
+        },
+    );
+    Some(PortalColorSchemeWatcher { _sub: sub })
+}
+
+/// Applies root state classes (`.dark`/`.light`, `.power-saver`, `.reduce-motion`) to a window.
+pub fn apply_root_state_classes(
+    window: &gtk4::ApplicationWindow,
+    dark: bool,
+    power_saver: bool,
+    reduce_motion: bool,
+) {
+    if dark {
+        window.add_css_class("dark");
+        window.remove_css_class("light");
+    } else {
+        window.add_css_class("light");
+        window.remove_css_class("dark");
+    }
+    if power_saver {
+        window.add_css_class("power-saver");
+    } else {
+        window.remove_css_class("power-saver");
+    }
+    if reduce_motion {
+        window.add_css_class("reduce-motion");
+    } else {
+        window.remove_css_class("reduce-motion");
+    }
+}
+
+struct CssWatcherInner {
+    entry_path: PathBuf,
+    provider: Option<gtk4::CssProvider>,
+    last_valid_css: String,
+    watched_files: HashSet<PathBuf>,
+    watched_dirs: HashSet<PathBuf>,
+    monitors: Vec<gio::FileMonitor>,
+    debounce_id: Option<glib::SourceId>,
+    on_bg_surface: Rc<dyn Fn(Option<String>)>,
+}
+
+/// Keeps recursive `@import` `gio::FileMonitor` instances alive so saving `style.css` or any
+/// imported file (such as `colors.css`) triggers debounced zero-polling hot-reload.
+#[derive(Clone)]
+pub struct CssWatcher {
+    inner: Rc<RefCell<CssWatcherInner>>,
+}
+
+impl CssWatcher {
+    fn reload_and_resync(&self, is_initial: bool) {
+        let (entry_path, provider, on_bg) = {
+            let g = self.inner.borrow();
+            (
+                g.entry_path.clone(),
+                g.provider.clone(),
+                Rc::clone(&g.on_bg_surface),
+            )
+        };
+
+        let bundle = resolve_css_imports(&entry_path);
+        for err in &bundle.errors {
+            eprintln!("shellie: CSS error: {err}");
+        }
+
+        let has_fatal_syntax = !bundle.errors.is_empty()
+            && crate::preset::validate_css_syntax(&entry_path, &bundle.css).is_err();
+
+        if !is_initial && has_fatal_syntax {
+            eprintln!(
+                "shellie: menjaga CSS valid terakhir karena error sintaks pada {}",
+                entry_path.display()
+            );
+        } else {
+            if let Some(ref p) = provider {
+                p.load_from_string(&bundle.css);
+            }
+            self.inner.borrow_mut().last_valid_css = bundle.css;
+            on_bg(bundle.bg_surface);
+        }
+
+        // Always keep watching every referenced file (even if currently missing/invalid) so
+        // fixing or creating `colors.css` immediately triggers hot-reload.
+        let mut next_files = HashSet::new();
+        let mut next_dirs = HashSet::new();
+        for f in bundle.files {
+            if let Some(parent) = f.parent() {
+                next_dirs.insert(parent.to_path_buf());
+            }
+            next_files.insert(canonical_or_clean(&f));
+        }
+
+        let new_dirs: Vec<PathBuf> = {
+            let mut g = self.inner.borrow_mut();
+            g.watched_files = next_files;
+            let to_add: Vec<PathBuf> = next_dirs
+                .difference(&g.watched_dirs)
+                .cloned()
+                .collect();
+            for d in &to_add {
+                g.watched_dirs.insert(d.clone());
+            }
+            to_add
+        };
+
+        for dir in new_dirs {
+            if !dir.is_dir() {
+                continue;
+            }
+            let parent_file = gio::File::for_path(&dir);
+            let Ok(monitor) =
+                parent_file.monitor_directory(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE)
+            else {
+                eprintln!("shellie: CSS hot-reload disabled ({})", dir.display());
+                continue;
+            };
+            let watcher = self.clone();
+            monitor.connect_changed(move |_, file, other_file, event| {
+                if !matches!(
+                    event,
+                    FileMonitorEvent::Changed
+                        | FileMonitorEvent::ChangesDoneHint
+                        | FileMonitorEvent::Created
+                        | FileMonitorEvent::MovedIn
+                        | FileMonitorEvent::Renamed
+                ) {
+                    return;
+                }
+                let matches = |f: &gio::File| {
+                    f.path().is_some_and(|p| {
+                        let c = canonical_or_clean(&p);
+                        watcher.inner.borrow().watched_files.contains(&c)
+                    })
+                };
+                if matches(file) || other_file.is_some_and(matches) {
+                    watcher.schedule_reload();
+                }
+            });
+            self.inner.borrow_mut().monitors.push(monitor);
+        }
+    }
+
+    fn schedule_reload(&self) {
+        let prev = self.inner.borrow_mut().debounce_id.take();
+        if let Some(id) = prev {
+            id.remove();
+        }
+        let watcher = self.clone();
+        let id = glib::timeout_add_local_once(
+            Duration::from_millis(CSS_RELOAD_DEBOUNCE_MS),
+            move || {
+                watcher.inner.borrow_mut().debounce_id = None;
+                watcher.reload_and_resync(false);
+            },
+        );
+        self.inner.borrow_mut().debounce_id = Some(id);
+    }
+
+    #[allow(dead_code)]
+    pub fn watched_file_count(&self) -> usize {
+        self.inner.borrow().watched_files.len()
+    }
+}
+
+/// Loads `style.css` using the documented lookup order, resolves recursive `@import`
+/// directives (e.g. `colors.css`), and watches every resolved file via `gio::FileMonitor`
+/// with zero polling. Errors never panic and broken hot-reloads keep the last valid CSS.
+pub fn load_and_watch(
+    on_bg_surface: impl Fn(Option<String>) + 'static,
+) -> Option<CssWatcher> {
     let provider = gtk4::CssProvider::new();
 
     provider.connect_parsing_error(|_provider, section, err| {
         eprintln!(
-            "ashell: CSS error at line {}: {}",
+            "shellie: CSS error at line {}: {}",
             section.start_location().lines() + 1,
             err
         );
     });
-
-    let path = resolve_style_path();
-    match &path {
-        Some(p) => {
-            eprintln!("ashell: style watched at {}", p.display());
-            reload_css(&provider, p);
-        }
-        None => {
-            eprintln!("ashell: style using embedded fallback");
-            provider.load_from_string(DEFAULT_CSS);
-        }
-    }
 
     if let Some(display) = gdk::Display::default() {
         gtk4::style_context_add_provider_for_display(
@@ -838,42 +1399,28 @@ pub fn load_and_watch() -> Option<gio::FileMonitor> {
         );
     }
 
-    let path = path?;
-    let parent = path.parent()?;
-    let target_name = path.file_name()?.to_owned();
-    let parent_file = gio::File::for_path(parent);
-
-    let monitor = match parent_file
-        .monitor_directory(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE)
-    {
-        Ok(m) => m,
-        Err(err) => {
-            eprintln!("ashell: CSS hot-reload disabled ({}): {err}", path.display());
-            return None;
-        }
+    let Some(path) = resolve_style_path() else {
+        eprintln!("shellie: style using embedded fallback");
+        provider.load_from_string(DEFAULT_CSS);
+        on_bg_surface(extract_define_color(DEFAULT_CSS, "bg_surface"));
+        return None;
     };
 
-    monitor.connect_changed(move |_monitor, file, other_file, event| {
-        let matches = |f: &gio::File| f.basename().as_deref() == Some(Path::new(&target_name));
-        let touches_target = matches(file) || other_file.is_some_and(matches);
-        if !touches_target {
-            return;
-        }
-
-        if matches!(
-            event,
-            FileMonitorEvent::Changed
-                | FileMonitorEvent::ChangesDoneHint
-                | FileMonitorEvent::Created
-                | FileMonitorEvent::MovedIn
-                | FileMonitorEvent::Renamed
-        ) && path.is_file()
-        {
-            reload_css(&provider, &path);
-        }
-    });
-
-    Some(monitor)
+    eprintln!("shellie: style watched at {}", path.display());
+    let watcher = CssWatcher {
+        inner: Rc::new(RefCell::new(CssWatcherInner {
+            entry_path: path,
+            provider: Some(provider),
+            last_valid_css: String::new(),
+            watched_files: HashSet::new(),
+            watched_dirs: HashSet::new(),
+            monitors: Vec::new(),
+            debounce_id: None,
+            on_bg_surface: Rc::new(on_bg_surface),
+        })),
+    };
+    watcher.reload_and_resync(true);
+    Some(watcher)
 }
 
 #[cfg(test)]
@@ -886,7 +1433,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("ashell_css_test_{name}_{nanos}"));
+        let dir = std::env::temp_dir().join(format!("shellie_css_test_{name}_{nanos}"));
         fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -911,7 +1458,7 @@ mod tests {
             Some(cwd_css)
         );
 
-        let home_css = home.join(".config/ashell/style.css");
+        let home_css = home.join(".config/shellie/style.css");
         fs::create_dir_all(home_css.parent().unwrap()).unwrap();
         fs::write(&home_css, "/* home */").unwrap();
         assert_eq!(
@@ -919,7 +1466,7 @@ mod tests {
             Some(home_css)
         );
 
-        let xdg_css = xdg.join("ashell/style.css");
+        let xdg_css = xdg.join("shellie/style.css");
         fs::create_dir_all(xdg_css.parent().unwrap()).unwrap();
         fs::write(&xdg_css, "/* xdg */").unwrap();
         assert_eq!(
@@ -932,7 +1479,10 @@ mod tests {
 
     #[test]
     fn generates_safe_theme_override_css() {
-        let mut cfg = Config::default();
+        let mut cfg = Config {
+            has_legacy_visual_blocks: true,
+            ..Config::default()
+        };
         cfg.theme.colors.bg_surface = "#111111; bad: x".to_owned();
         cfg.theme.colors.accent_sky = "#88CCEE".to_owned();
         cfg.theme.component_overrides.sliders.fill_mic = Some("#AABBCC".to_owned());
@@ -953,11 +1503,163 @@ mod tests {
 
     #[test]
     fn compact_bar_height_clamps_button_and_padding() {
-        let mut cfg = Config::default();
+        let mut cfg = Config {
+            has_legacy_visual_blocks: true,
+            ..Config::default()
+        };
         cfg.bar.height_px = 28;
         let css = build_theme_override_css(&cfg);
         assert!(css.contains("padding: 2px 10px;"));
         assert!(css.contains("min-width: 24px;\n  min-height: 24px;"));
         assert!(css.contains(".bar button.icon-btn image {\n  -gtk-icon-size: 15px;\n}"));
+    }
+
+    #[test]
+    fn resolves_recursive_css_imports_with_cycle_and_depth_guards() {
+        let root = make_temp_dir("imports");
+        fs::write(
+            root.join("colors.css"),
+            "@define-color bg_surface #1F1E24;\n@define-color accent_sky #B3D7E4;\n",
+        )
+        .unwrap();
+        let sub = root.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join("a.css"), "@import url(\"../colors.css\");\n.a { color: @accent_sky; }\n").unwrap();
+        fs::write(
+            root.join("style.css"),
+            "/* @import url(\"ignored.css\"); */\n@import url(\"colors.css\");\n@import \"sub/a.css\";\n.root { background-color: @bg_surface; }\n",
+        )
+        .unwrap();
+
+        let bundle = resolve_css_imports(&root.join("style.css"));
+        assert!(bundle.errors.is_empty(), "errors: {:?}", bundle.errors);
+        assert!(bundle.css.contains("@define-color bg_surface #1F1E24;"));
+        assert!(bundle.css.contains(".a { color: @accent_sky; }"));
+        assert!(!bundle.css.contains("ignored.css\n"));
+        assert_eq!(bundle.bg_surface.as_deref(), Some("#1F1E24"));
+        // colors.css should be deduplicated in output (appears once) while still watched.
+        assert_eq!(
+            bundle.css.matches("@define-color bg_surface").count(),
+            1
+        );
+        assert_eq!(bundle.files.len(), 3);
+
+        // Cycle detection: cyc_a <-> cyc_b
+        fs::write(root.join("cyc_a.css"), "@import url(\"cyc_b.css\");").unwrap();
+        fs::write(root.join("cyc_b.css"), "@import url(\"cyc_a.css\");").unwrap();
+        let cyc = resolve_css_imports(&root.join("cyc_a.css"));
+        assert!(cyc.errors.iter().any(|e| e.contains("siklus")), "{:?}", cyc.errors);
+
+        // Depth cap: 0 -> 1 -> 2 -> 3 -> 4 -> 5 (depth 5 rejected)
+        for i in 0..=5 {
+            let content = if i < 5 {
+                format!("@import url(\"d{}.css\");\n.d{i} {{ }}\n", i + 1)
+            } else {
+                ".d5 { }\n".to_owned()
+            };
+            fs::write(root.join(format!("d{i}.css")), content).unwrap();
+        }
+        let deep = resolve_css_imports(&root.join("d0.css"));
+        assert!(deep.errors.iter().any(|e| e.contains("batas maksimal 4")), "{:?}", deep.errors);
+
+        // Missing import is reported cleanly without panic
+        fs::write(root.join("miss.css"), "@import url(\"nope.css\");\n.ok { }\n").unwrap();
+        let miss = resolve_css_imports(&root.join("miss.css"));
+        assert!(miss.errors.iter().any(|e| e.contains("tidak ditemukan")));
+        assert!(miss.css.contains(".ok { }"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parses_css_color_luminance_and_resolves_dark_fallback() {
+        let dark_lum = parse_css_color_luminance("#1F1E24").unwrap();
+        let light_lum = parse_css_color_luminance("#F9F5F8").unwrap();
+        let rgb_lum = parse_css_color_luminance("rgba(255, 255, 255, 0.9)").unwrap();
+        let short_lum = parse_css_color_luminance("#000").unwrap();
+        assert!(dark_lum < 0.5);
+        assert!(light_lum > 0.5);
+        assert!(rgb_lum > 0.9);
+        assert!(short_lum < 0.01);
+        assert!(detect_system_prefers_dark(Some(true), Some("#FFFFFF")));
+        assert!(!detect_system_prefers_dark(Some(false), Some("#000000")));
+
+        // Thin v0.6 config must NOT generate PRIORITY_USER + 2 overrides that stomp on colors.css.
+        let thin_cfg = Config::default();
+        assert!(!thin_cfg.has_legacy_visual_blocks);
+        assert!(effective_theme_override_css(&thin_cfg).is_empty());
+    }
+
+    #[test]
+    fn hot_reloads_colors_css_and_keeps_valid_css_on_error() {
+        let root = make_temp_dir("hotreload");
+        let colors_path = root.join("colors.css");
+        let style_path = root.join("style.css");
+        fs::write(&colors_path, "@define-color bg_surface #F9F5F8;\n").unwrap();
+        fs::write(
+            &style_path,
+            "@import url(\"colors.css\");\n.bar-surface { background-color: @bg_surface; }\n",
+        )
+        .unwrap();
+
+        let ctx = glib::MainContext::default();
+        let _guard = ctx.acquire().expect("acquire main context");
+        let seen: Rc<RefCell<Vec<Option<String>>>> = Rc::new(RefCell::new(Vec::new()));
+        let seen_cb = Rc::clone(&seen);
+        let watcher = CssWatcher {
+            inner: Rc::new(RefCell::new(CssWatcherInner {
+                entry_path: style_path.clone(),
+                provider: None,
+                last_valid_css: String::new(),
+                watched_files: HashSet::new(),
+                watched_dirs: HashSet::new(),
+                monitors: Vec::new(),
+                debounce_id: None,
+                on_bg_surface: Rc::new(move |bg| seen_cb.borrow_mut().push(bg)),
+            })),
+        };
+        watcher.reload_and_resync(true);
+        assert_eq!(seen.borrow().as_slice(), &[Some("#F9F5F8".to_owned())]);
+        assert_eq!(watcher.watched_file_count(), 2);
+
+        // Save updated colors.css -> recursive watcher must reload without restarting.
+        fs::write(&colors_path, "@define-color bg_surface #1F1E24;\n").unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while seen.borrow().len() < 2 && std::time::Instant::now() < deadline {
+            ctx.iteration(false);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            seen.borrow().last().cloned().flatten().as_deref(),
+            Some("#1F1E24"),
+            "seen updates: {:?}",
+            *seen.borrow()
+        );
+        assert!(
+            watcher
+                .inner
+                .borrow()
+                .last_valid_css
+                .contains("#1F1E24")
+        );
+
+        // Write broken colors.css (unclosed brace) -> must keep last valid CSS (#1F1E24).
+        fs::write(&colors_path, "@define-color bg_surface #000000;\n.broken {\n").unwrap();
+        let wait_broken = std::time::Instant::now() + Duration::from_millis(280);
+        while std::time::Instant::now() < wait_broken {
+            ctx.iteration(false);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            watcher
+                .inner
+                .borrow()
+                .last_valid_css
+                .contains("#1F1E24"),
+            "broken CSS must preserve last valid stylesheet"
+        );
+        assert_eq!(seen.borrow().len(), 2, "broken CSS must not emit theme switch");
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

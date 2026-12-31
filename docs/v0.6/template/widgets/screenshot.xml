@@ -1,0 +1,63 @@
+<!-- shellie-template: v0.6 -->
+<window xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:noNamespaceSchemaLocation="../shellie.xsd"
+        xmlns:class="urn:shellie:class"
+        xmlns:on="urn:shellie:on"
+        name="shellie-screenshot"
+        output="focused"
+        layer="overlay"
+        anchor="top right"
+        follow-bar="true"
+        bar-gap="8"
+        margin-right="12"
+        exclusive="false"
+        keyboard="exclusive"
+        overlay-group="true"
+        lazy-mount="true"
+        visible="overlay.active == 'screenshot'"
+        anim-in="shader('silk-bloom.glsl', duration: 340ms, origin: 'top right')"
+        anim-out="shader('pop-burst.glsl', duration: 390ms)">
+  <bind key="Escape" action="overlay.close()" />
+
+  <box orientation="vertical" class="panel-surface" spacing="12" width="320">
+    <PanelHeader title="Screenshot" subtitle="Niri capture" />
+
+    <box orientation="vertical" spacing="8">
+      <button class="row-item" on:click="niri.screenshot('area')">
+        <box spacing="10" valign="center">
+          <box class="icon-badge badge-sky" halign="center" valign="center" hexpand="false" vexpand="false">
+            <icon name="selection-mode-symbolic" size="16" hexpand="true" vexpand="true" halign="center" valign="center" />
+          </box>
+          <box orientation="vertical" spacing="1" hexpand="true">
+            <label text="Area Pilihan" class="row-title" halign="start" />
+            <label text="Pilih area bebas di layar" class="bento-sub" halign="start" />
+          </box>
+        </box>
+      </button>
+
+      <button class="row-item" on:click="niri.screenshot('window')">
+        <box spacing="10" valign="center">
+          <box class="icon-badge badge-sage" halign="center" valign="center" hexpand="false" vexpand="false">
+            <icon name="focus-windows-symbolic" size="16" hexpand="true" vexpand="true" halign="center" valign="center" />
+          </box>
+          <box orientation="vertical" spacing="1" hexpand="true">
+            <label text="Jendela Aktif" class="row-title" halign="start" />
+            <label text="Tangkap jendela yang sedang fokus" class="bento-sub" halign="start" />
+          </box>
+        </box>
+      </button>
+
+      <button class="row-item" on:click="niri.screenshot('screen')">
+        <box spacing="10" valign="center">
+          <box class="icon-badge badge-peach" halign="center" valign="center" hexpand="false" vexpand="false">
+            <icon name="video-display-symbolic" size="16" hexpand="true" vexpand="true" halign="center" valign="center" />
+          </box>
+          <box orientation="vertical" spacing="1" hexpand="true">
+            <label text="Seluruh Layar" class="row-title" halign="start" />
+            <label text="Tangkap satu monitor penuh" class="bento-sub" halign="start" />
+          </box>
+        </box>
+      </button>
+    </box>
+  </box>
+</window>

@@ -1,0 +1,124 @@
+<!-- shellie-template: v0.6 -->
+<window xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:noNamespaceSchemaLocation="../shellie.xsd"
+        xmlns:class="urn:shellie:class"
+        xmlns:on="urn:shellie:on"
+        name="shellie-bar"
+        output="all"
+        layer="top"
+        anchor="top left right"
+        margin-top="8"
+        margin-left="8"
+        margin-right="8"
+        exclusive="true">
+  <centerbox class="bar-surface" orientation="horizontal">
+    <!-- Left: Wallpaper + Workspaces (per monitor $output) -->
+    <box slot="start" spacing="6" valign="center">
+      <button class="icon-btn"
+              class:active="overlay.active == 'wallpaper'"
+              tooltip="Wallpaper Picker"
+              on:click="overlay.toggle('wallpaper', $output)">
+        <icon name="preferences-desktop-wallpaper-symbolic" size="12" />
+      </button>
+
+      <overlay class="workspaces-track">
+        <indicator target=".active" spring="bento" stretch="0.20" />
+        <box spacing="2"
+             on:scroll-up="niri.workspace_prev()"
+             on:scroll-down="niri.workspace_next()">
+          <for each="ws in niri.workspaces" key="ws.id">
+            <if test="ws.output == $output">
+              <button class="ws-btn"
+                      class:occupied="ws.is_active &amp;&amp; !ws.is_focused"
+                      class:active="ws.is_focused"
+                      class:urgent="ws.is_urgent"
+                      on:click="niri.focus_workspace(ws.id)">
+                <label text="{{ ws.name != '' ? ws.name : ws.idx }}" />
+              </button>
+            </if>
+          </for>
+        </box>
+      </overlay>
+    </box>
+
+    <!-- Center: Clean transparent active window title -->
+    <label slot="center"
+           class="window-title"
+           if="niri.active_window.title != ''"
+           text="{{ niri.active_window.title | truncate(64) }}"
+           ellipsize="end" />
+
+    <!-- Right: Tray + Screenshot + Clipboard + Notifications + Quick Settings + Clock -->
+    <box slot="end" spacing="6" valign="center">
+      <box class="tray-pill" spacing="6" valign="center" if="tray.items | len > 0">
+        <for each="item in tray.items" key="item.id">
+          <button class="tray-btn"
+                  tooltip="{{ item.title }}"
+                  on:click="tray.activate(item.id)"
+                  on:middle-click="tray.secondary_activate(item.id)"
+                  on:right-click="tray.menu(item.id)">
+            <image if="item.icon_path != ''" src="{{ item.icon_path }}" width="13" height="13" fit="contain" />
+            <icon if="item.icon_path == ''" name="{{ item.icon_name | default('application-x-executable-symbolic') }}" size="13" />
+          </button>
+        </for>
+      </box>
+
+      <button class="icon-btn"
+              class:active="overlay.active == 'screenshot'"
+              tooltip="Screenshot"
+              on:click="overlay.toggle('screenshot', $output)">
+        <icon name="applets-screenshooter-symbolic" size="12" />
+      </button>
+
+      <button class="icon-btn"
+              class:active="overlay.active == 'clipboard'"
+              tooltip="Clipboard History"
+              on:click="overlay.toggle('clipboard', $output)">
+        <icon name="edit-paste-symbolic" size="12" />
+      </button>
+
+      <overlay>
+        <button class="icon-btn"
+                class:active="overlay.active == 'notifications'"
+                class:dnd="notifications.dnd &amp;&amp; overlay.active != 'notifications'"
+                tooltip="Notifikasi"
+                on:click="overlay.toggle('notifications', $output)">
+          <icon name="{{ notifications.dnd ? 'notifications-disabled-symbolic' : 'preferences-system-notifications-symbolic' }}" size="12" />
+        </button>
+        <box class="unread-dot"
+             if="notifications.count > 0"
+             halign="end"
+             valign="start" />
+      </overlay>
+
+      <button class="quick-pill"
+              class:active="overlay.active == 'control-center'"
+              tooltip="Control Center"
+              on:click="overlay.toggle('control-center', $output)"
+              on:scroll-up="audio.step(5)"
+              on:scroll-down="audio.step(-5)">
+        <box spacing="6" valign="center">
+          <icon name="{{ wifi.icon }}" size="12" />
+          <icon if="bluetooth.available"
+                name="{{ bluetooth.powered ? 'bluetooth-active-symbolic' : 'bluetooth-disabled-symbolic' }}"
+                size="12" />
+          <icon name="{{ audio.icon }}" size="12" />
+          <box spacing="3" if="power.present" valign="center"
+               class:battery-low="power.battery_percent &lt;= 20 &amp;&amp; !power.charging">
+            <icon name="{{ power.icon }}" size="12" />
+            <label text="{{ power.battery_percent }}%" class="bat-pct" />
+          </box>
+        </box>
+      </button>
+
+      <button class="clock-pill"
+              class:active="overlay.active == 'notifications'"
+              on:click="overlay.toggle('notifications', $output)">
+        <box valign="center">
+          <label class="clock-date" text="{{ clock.date }}" />
+          <label class="clock-time" text="{{ clock.time }}" />
+        </box>
+      </button>
+    </box>
+  </centerbox>
+</window>

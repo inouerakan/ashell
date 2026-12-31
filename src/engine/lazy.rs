@@ -69,7 +69,7 @@ fn walk_node(node: &TemplateNode, locals: &HashSet<String>, plan: &mut ServicePl
             plan.custom_sources.insert(src.name.clone());
             plan.namespaces.insert("source".to_owned());
         }
-        TemplateNode::Slot { .. } => {}
+        TemplateNode::Slot { .. } | TemplateNode::State { .. } | TemplateNode::Bind { .. } => {}
         TemplateNode::If { test, children, .. } => {
             record_expr(test, locals, plan);
             for ch in children {
@@ -77,6 +77,13 @@ fn walk_node(node: &TemplateNode, locals: &HashSet<String>, plan: &mut ServicePl
             }
         }
         TemplateNode::For {
+            item_var,
+            list_expr,
+            key_expr,
+            children,
+            ..
+        }
+        | TemplateNode::List {
             item_var,
             list_expr,
             key_expr,
@@ -161,7 +168,7 @@ mod tests {
     fn analyzes_exact_required_services_for_mini_media_and_bar_examples() {
         let bento = parse_file(
             "BentoCard.xml",
-            include_str!("../../docs/v2/examples/widgets/BentoCard.xml"),
+            include_str!("../../docs/archive/v2/examples/widgets/BentoCard.xml"),
         )
         .unwrap();
         let mut reg = ComponentRegistry::new();
@@ -172,7 +179,7 @@ mod tests {
         // 1) mini-media.xml alone only requires `media` (not wifi, bluetooth, niri, audio, etc.)
         let mini = parse_file(
             "mini-media.xml",
-            include_str!("../../docs/v2/examples/widgets/mini-media.xml"),
+            include_str!("../../docs/archive/v2/examples/widgets/mini-media.xml"),
         )
         .unwrap();
         let mini_exp = expand_nodes(&mini.nodes, &reg).unwrap();
@@ -191,7 +198,7 @@ mod tests {
         // 2) bar.xml requires niri, overlay, wifi, audio, clock — and NOT bluetooth/media/power/tray
         let bar = parse_file(
             "bar.xml",
-            include_str!("../../docs/v2/examples/widgets/bar.xml"),
+            include_str!("../../docs/archive/v2/examples/widgets/bar.xml"),
         )
         .unwrap();
         let bar_exp = expand_nodes(&bar.nodes, &reg).unwrap();

@@ -1,0 +1,17 @@
+<!-- shellie-template: v0.6 -->
+<component xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+           xsi:noNamespaceSchemaLocation="../../shellie.xsd"
+           xmlns:class="urn:shellie:class"
+           xmlns:on="urn:shellie:on"
+           name="BentoCard"
+           props="title='', subtitle='', accent='subtle'">
+  <box orientation="vertical" class="bento-card accent-{{ accent }}" spacing="8">
+    <if test="title != '' || subtitle != ''">
+      <box spacing="6" valign="center">
+        <label if="title != ''" text="{{ title }}" class="bento-title" hexpand="true" halign="start" ellipsize="end" />
+        <label if="subtitle != ''" text="{{ subtitle }}" class="bento-sub" halign="end" />
+      </box>
+    </if>
+    <slot />
+  </box>
+</component>

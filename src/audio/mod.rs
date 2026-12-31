@@ -39,7 +39,7 @@ impl AudioHandle {
             .name("audio-worker".into())
             .spawn(move || run_worker(cmd_rx, worker_tx))
         {
-            eprintln!("ashell: gagal spawn audio-worker: {err}");
+            eprintln!("shellie: gagal spawn audio-worker: {err}");
         }
 
         let mon_stop = Arc::clone(&self.stopping);
@@ -48,7 +48,7 @@ impl AudioHandle {
             .name("audio-monitor".into())
             .spawn(move || run_monitor(ev_tx, mon_stop, mon_child))
         {
-            eprintln!("ashell: gagal spawn audio-monitor: {err}");
+            eprintln!("shellie: gagal spawn audio-monitor: {err}");
         }
     }
 
@@ -115,7 +115,7 @@ fn run_monitor(
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(err) => {
-                eprintln!("ashell: gagal menjalankan pactl subscribe: {err}");
+                eprintln!("shellie: gagal menjalankan pactl subscribe: {err}");
                 if stopping.load(Ordering::SeqCst) || ev_tx.is_closed() {
                     return;
                 }

@@ -21,7 +21,7 @@ pub fn state_path() -> Option<PathBuf> {
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
-    Some(base.join("ashell/clipboard.json"))
+    Some(base.join("shellie/clipboard.json"))
 }
 
 pub fn image_cache_dir() -> Option<PathBuf> {
@@ -29,7 +29,7 @@ pub fn image_cache_dir() -> Option<PathBuf> {
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?;
-    Some(base.join("ashell/clipboard"))
+    Some(base.join("shellie/clipboard"))
 }
 
 pub fn fnv1a_64(tag: u8, bytes: &[u8]) -> u64 {
@@ -376,7 +376,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path = std::env::temp_dir().join(format!("ashell_clip_test_{nanos}.json"));
+        let path = std::env::temp_dir().join(format!("shellie_clip_test_{nanos}.json"));
 
         let entries = vec![text_entry("hello")];
         save_history_to(&path, &entries).unwrap();

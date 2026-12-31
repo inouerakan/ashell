@@ -12,18 +12,20 @@ use gtk4::glib;
 
 use super::state_bus::{StateBus, SubscriptionId};
 
-/// Resolves the runtime Unix domain socket path for `ashell inspect [--watch]`.
+/// Resolves the runtime Unix domain socket path for `shellie inspect [--watch]`.
 pub fn inspect_socket_path() -> PathBuf {
     if let Some(rt) = env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
-        return PathBuf::from(rt).join("ashell-inspect.sock");
+        return PathBuf::from(rt).join("shellie-inspect.sock");
     }
     let uid = unsafe { libc::geteuid() };
-    PathBuf::from(format!("/tmp/ashell-inspect-{uid}.sock"))
+    PathBuf::from(format!("/tmp/shellie-inspect-{uid}.sock"))
 }
+
+pub type PerfReportFn = Rc<dyn Fn() -> String>;
 
 /// Event-driven Unix domain socket server running natively on the GTK4 main loop via
 /// `gio::SocketService` (0 extra threads, 0 polling, 0% idle CPU) powering
-/// `ashell inspect` and `ashell inspect --watch`.
+/// `shellie inspect`, `shellie inspect --watch`, and `shellie inspect --perf`.
 pub struct InspectServer {
     path: PathBuf,
     service: gio::SocketService,
@@ -32,7 +34,7 @@ pub struct InspectServer {
 }
 
 impl InspectServer {
-    pub fn start(bus: StateBus) -> Option<Self> {
+    pub fn start_with_perf(bus: StateBus, perf_fn: Option<PerfReportFn>) -> Option<Self> {
         let path = inspect_socket_path();
         if path.exists() {
             let _ = fs::remove_file(&path);
@@ -47,7 +49,7 @@ impl InspectServer {
             None::<&glib::Object>,
         ) {
             eprintln!(
-                "ashell: gagal membuka socket inspect {}: {err}",
+                "shellie: gagal membuka socket inspect {}: {err}",
                 path.display()
             );
             return None;
@@ -62,8 +64,9 @@ impl InspectServer {
             let conn = conn.clone();
             let bus = bus_cb.clone();
             let subs = Rc::clone(&subs_cb);
+            let perf = perf_fn.clone();
             glib::spawn_future_local(async move {
-                handle_connection(conn, bus, subs).await;
+                handle_connection(conn, bus, subs, perf).await;
             });
             true
         });
@@ -100,6 +103,7 @@ async fn handle_connection(
     conn: gio::SocketConnection,
     bus: StateBus,
     active_subs: Rc<RefCell<Vec<SubscriptionId>>>,
+    perf_fn: Option<PerfReportFn>,
 ) {
     let input = gio::DataInputStream::new(&conn.input_stream());
     let output = conn.output_stream();
@@ -108,6 +112,17 @@ async fn handle_connection(
         Ok(Some(line)) => line.trim().to_owned(),
         _ => return,
     };
+
+    if cmd == "PERF" {
+        let report = perf_fn
+            .as_ref()
+            .map_or_else(|| "perf reporter belum aktif\n".to_owned(), |f| f());
+        let _ = output
+            .write_all_future(report.into_bytes(), glib::Priority::DEFAULT)
+            .await;
+        let _ = conn.close_future(glib::Priority::DEFAULT).await;
+        return;
+    }
 
     let mut initial = String::new();
     for (k, v) in bus.snapshot() {
@@ -166,27 +181,34 @@ async fn handle_connection(
     let _ = conn.close_future(glib::Priority::DEFAULT).await;
 }
 
-/// CLI client for `ashell inspect` / `ashell inspect --watch`.
+/// CLI client for `shellie inspect`, `shellie inspect --watch`, and `shellie inspect --perf`.
 pub fn run_inspect_cli(watch: bool) -> glib::ExitCode {
+    run_inspect_mode(if watch { "WATCH" } else { "SNAPSHOT" })
+}
+
+pub fn run_inspect_perf_cli() -> glib::ExitCode {
+    run_inspect_mode("PERF")
+}
+
+fn run_inspect_mode(mode: &str) -> glib::ExitCode {
     let path = inspect_socket_path();
     let mut stream = match UnixStream::connect(&path) {
         Ok(s) => s,
         Err(_) => {
             eprintln!(
-                "ashell: instance belum berjalan (socket {} tidak aktif)",
+                "shellie: instance belum berjalan (socket {} tidak aktif)",
                 path.display()
             );
             return glib::ExitCode::FAILURE;
         }
     };
 
-    let req = if watch {
-        b"WATCH\n".as_slice()
-    } else {
-        b"SNAPSHOT\n".as_slice()
-    };
-    if let Err(err) = stream.write_all(req).and_then(|()| stream.flush()) {
-        eprintln!("ashell: gagal mengirim perintah inspect: {err}");
+    let req = format!("{mode}\n");
+    if let Err(err) = stream
+        .write_all(req.as_bytes())
+        .and_then(|()| stream.flush())
+    {
+        eprintln!("shellie: gagal mengirim perintah inspect: {err}");
         return glib::ExitCode::FAILURE;
     }
 

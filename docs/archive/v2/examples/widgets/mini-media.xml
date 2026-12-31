@@ -1,0 +1,38 @@
+<!-- Contoh Custom Floating Widget: widgets/mini-media.xml -->
+<window name="ashell-mini-media"
+        layer="top"
+        anchor="bottom right"
+        margin-bottom="16"
+        margin-right="16"
+        exclusive="false"
+        keyboard="none"
+        visible="media.has_player"
+        anim-in="spring(damping: 0.72, stiffness: 600, from: 'scale(0.92) translateY(16px)', origin: 'bottom right')"
+        anim-out="shader('pixel-dissolve.glsl', duration: 200ms)">
+  <BentoCard title="{{ media.title | truncate(26) }}"
+             subtitle="{{ media.artist | truncate(26) }}"
+             accent="sky">
+    <box spacing="10" valign="center">
+      <image if="media.art_url != ''"
+             src="{{ media.art_url }}"
+             width="44"
+             height="44"
+             fit="cover"
+             class="mini-album-art" />
+
+      <box spacing="6" valign="center">
+        <button class="circle-btn" on:click="media.prev()">
+          <icon name="media-skip-backward-symbolic" size="14" />
+        </button>
+
+        <button class="pill-cta" on:click="media.toggle()">
+          <icon name="{{ media.playing ? 'media-playback-pause-symbolic' : 'media-playback-start-symbolic' }}" size="15" />
+        </button>
+
+        <button class="circle-btn" on:click="media.next()">
+          <icon name="media-skip-forward-symbolic" size="14" />
+        </button>
+      </box>
+    </box>
+  </BentoCard>
+</window>

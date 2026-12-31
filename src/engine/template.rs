@@ -6,11 +6,13 @@ use std::fmt;
 use super::expr::{Expr, TemplateSegment, TemplateString};
 use super::value::Value;
 
-const NS_CLASS: &str = "urn:ashell:class";
-const NS_ON: &str = "urn:ashell:on";
+const NS_CLASS: &str = "urn:shellie:class";
+const NS_ON: &str = "urn:shellie:on";
+const NS_XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 const MAX_COMPONENT_DEPTH: usize = 16;
+pub const MAX_TAG_DEPTH: usize = 32;
 
-/// Known lowercase built-in primitive tags in the `ashell` v2 DSL.
+/// Known lowercase built-in primitive tags in the `shellie` v0.6 DSL.
 const PRIMITIVE_TAGS: &[&str] = &[
     "window",
     "box",
@@ -29,6 +31,8 @@ const PRIMITIVE_TAGS: &[&str] = &[
     "switch",
     "entry",
     "progress",
+    "separator",
+    "list",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -171,8 +175,14 @@ pub enum SourceFormat {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SourceKind {
-    Exec { cmd: String, interval_secs: u64 },
-    ExecStream { cmd: String },
+    Exec {
+        cmd: String,
+        interval_ms: u64,
+        allow_high_freq: bool,
+    },
+    ExecStream {
+        cmd: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -180,6 +190,7 @@ pub struct SourceDef {
     pub name: String,
     pub kind: SourceKind,
     pub format: SourceFormat,
+    pub owner_overlay: Option<String>,
     pub pos: SourcePos,
 }
 
@@ -218,6 +229,25 @@ pub enum TemplateNode {
         list_expr: Expr,
         key_expr: Option<Expr>,
         children: Vec<TemplateNode>,
+        pos: SourcePos,
+    },
+    List {
+        item_var: String,
+        list_expr: Expr,
+        key_expr: Option<Expr>,
+        item_height: Option<i32>,
+        children: Vec<TemplateNode>,
+        pos: SourcePos,
+    },
+    State {
+        name: String,
+        default_expr: String,
+        persist: bool,
+        pos: SourcePos,
+    },
+    Bind {
+        key: String,
+        action: String,
         pos: SourcePos,
     },
     Slot {
@@ -290,7 +320,7 @@ pub fn parse_file(file_label: &str, source: &str) -> Result<ParsedFile, Template
                 .components
                 .push(parse_component(&doc, child, file_label)?);
         } else {
-            parsed.nodes.push(parse_node(&doc, child, file_label)?);
+            parsed.nodes.push(parse_node(&doc, child, file_label, 1)?);
         }
     }
 
@@ -298,30 +328,71 @@ pub fn parse_file(file_label: &str, source: &str) -> Result<ParsedFile, Template
 }
 
 /// Expands all `<ComponentName ...>` invocations and `<slot />` placeholders recursively,
-/// returning a pure primitive AST ready for [`crate::engine::lazy::ServicePlan`] and
-/// [`crate::engine::compiler`].
+/// rejecting cycles (`A -> B -> A`) and nesting deeper than [`MAX_TAG_DEPTH`].
 pub fn expand_nodes(
     nodes: &[TemplateNode],
     registry: &ComponentRegistry,
 ) -> Result<Vec<TemplateNode>, TemplateError> {
     let mut out = Vec::with_capacity(nodes.len());
+    let mut active_stack = Vec::new();
     for node in nodes {
-        expand_one(node, registry, &HashMap::new(), None, 0, &mut out)?;
+        expand_one(
+            node,
+            registry,
+            &HashMap::new(),
+            None,
+            0,
+            0,
+            &mut active_stack,
+            &mut out,
+        )?;
     }
     Ok(out)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn expand_one(
     node: &TemplateNode,
     registry: &ComponentRegistry,
     props: &HashMap<String, Expr>,
     slot_children: Option<&[TemplateNode]>,
-    depth: usize,
+    comp_depth: usize,
+    tag_depth: usize,
+    active_stack: &mut Vec<String>,
     out: &mut Vec<TemplateNode>,
 ) -> Result<(), TemplateError> {
+    if tag_depth > MAX_TAG_DEPTH {
+        let pos = node_source_pos(node);
+        return Err(TemplateError::at(
+            pos,
+            format!("kedalaman tag melebihi batas maksimum ({MAX_TAG_DEPTH})"),
+        ));
+    }
     match node {
         TemplateNode::Source(src) => {
             out.push(TemplateNode::Source(src.clone()));
+            Ok(())
+        }
+        TemplateNode::State {
+            name,
+            default_expr,
+            persist,
+            pos,
+        } => {
+            out.push(TemplateNode::State {
+                name: name.clone(),
+                default_expr: default_expr.clone(),
+                persist: *persist,
+                pos: pos.clone(),
+            });
+            Ok(())
+        }
+        TemplateNode::Bind { key, action, pos } => {
+            out.push(TemplateNode::Bind {
+                key: key.clone(),
+                action: action.clone(),
+                pos: pos.clone(),
+            });
             Ok(())
         }
         TemplateNode::Slot { pos, .. } => {
@@ -335,10 +406,23 @@ fn expand_one(
                 ))
             }
         }
-        TemplateNode::If { test, children, pos } => {
+        TemplateNode::If {
+            test,
+            children,
+            pos,
+        } => {
             let mut expanded_children = Vec::with_capacity(children.len());
             for ch in children {
-                expand_one(ch, registry, props, slot_children, depth, &mut expanded_children)?;
+                expand_one(
+                    ch,
+                    registry,
+                    props,
+                    slot_children,
+                    comp_depth,
+                    tag_depth + 1,
+                    active_stack,
+                    &mut expanded_children,
+                )?;
             }
             out.push(TemplateNode::If {
                 test: test.substitute(props),
@@ -354,7 +438,6 @@ fn expand_one(
             children,
             pos,
         } => {
-            // Avoid shadowing a component prop with the `<for>` item variable.
             let mut child_props = props.clone();
             child_props.remove(item_var);
             let mut expanded_children = Vec::with_capacity(children.len());
@@ -364,7 +447,9 @@ fn expand_one(
                     registry,
                     &child_props,
                     slot_children,
-                    depth,
+                    comp_depth,
+                    tag_depth + 1,
+                    active_stack,
                     &mut expanded_children,
                 )?;
             }
@@ -377,10 +462,54 @@ fn expand_one(
             });
             Ok(())
         }
+        TemplateNode::List {
+            item_var,
+            list_expr,
+            key_expr,
+            item_height,
+            children,
+            pos,
+        } => {
+            let mut child_props = props.clone();
+            child_props.remove(item_var);
+            let mut expanded_children = Vec::with_capacity(children.len());
+            for ch in children {
+                expand_one(
+                    ch,
+                    registry,
+                    &child_props,
+                    slot_children,
+                    comp_depth,
+                    tag_depth + 1,
+                    active_stack,
+                    &mut expanded_children,
+                )?;
+            }
+            out.push(TemplateNode::List {
+                item_var: item_var.clone(),
+                list_expr: list_expr.substitute(props),
+                key_expr: key_expr.as_ref().map(|k| k.substitute(&child_props)),
+                item_height: *item_height,
+                children: expanded_children,
+                pos: pos.clone(),
+            });
+            Ok(())
+        }
         TemplateNode::Element(el) => {
             let is_component = el.tag.chars().next().is_some_and(char::is_uppercase);
             if is_component {
-                if depth >= MAX_COMPONENT_DEPTH {
+                if let Some(cycle_start) = active_stack.iter().position(|n| n == &el.tag) {
+                    let mut chain: Vec<&str> = active_stack[cycle_start..]
+                        .iter()
+                        .map(String::as_str)
+                        .collect();
+                    chain.push(&el.tag);
+                    return Err(TemplateError::at(
+                        &el.pos,
+                        format!("siklus rekursif komponen terdeteksi: {}", chain.join(" -> ")),
+                    ));
+                }
+                if comp_depth >= MAX_COMPONENT_DEPTH {
                     return Err(TemplateError::at(
                         &el.pos,
                         format!(
@@ -396,13 +525,20 @@ fn expand_one(
                     ));
                 };
 
-                // Expand caller's children in the caller's scope before slotting them in.
                 let mut caller_slot = Vec::with_capacity(el.children.len());
                 for ch in &el.children {
-                    expand_one(ch, registry, props, slot_children, depth, &mut caller_slot)?;
+                    expand_one(
+                        ch,
+                        registry,
+                        props,
+                        slot_children,
+                        comp_depth,
+                        tag_depth + 1,
+                        active_stack,
+                        &mut caller_slot,
+                    )?;
                 }
 
-                // Resolve component prop bindings: start with defaults, then apply caller attrs.
                 let mut next_props: HashMap<String, Expr> = HashMap::new();
                 for p in &def.props {
                     next_props.insert(p.name.clone(), p.default.clone());
@@ -412,20 +548,27 @@ fn expand_one(
                     next_props.insert(attr_name.clone(), sub_val.to_prop_expr());
                 }
 
+                active_stack.push(el.tag.clone());
                 let start_idx = out.len();
+                let mut expand_res = Ok(());
                 for body_node in &def.body {
-                    expand_one(
+                    if let Err(err) = expand_one(
                         body_node,
                         registry,
                         &next_props,
                         Some(&caller_slot),
-                        depth + 1,
+                        comp_depth + 1,
+                        tag_depth + 1,
+                        active_stack,
                         out,
-                    )?;
+                    ) {
+                        expand_res = Err(err);
+                        break;
+                    }
                 }
+                active_stack.pop();
+                expand_res?;
 
-                // Forward caller's universal `if` / `slot` / `class:*` / `on:*` onto the
-                // component's first root element when present.
                 if let Some(TemplateNode::Element(root_el)) = out.get_mut(start_idx) {
                     if let Some(ref caller_if) = el.if_expr {
                         let sub_if = caller_if.substitute(props);
@@ -455,13 +598,22 @@ fn expand_one(
                 if !PRIMITIVE_TAGS.contains(&el.tag.as_str()) {
                     return Err(TemplateError::at(
                         &el.pos,
-                        format!("elemen <{}> tidak dikenal dalam DSL ashell", el.tag),
+                        format!("elemen <{}> tidak dikenal dalam DSL shellie", el.tag),
                     ));
                 }
 
                 let mut expanded_children = Vec::with_capacity(el.children.len());
                 for ch in &el.children {
-                    expand_one(ch, registry, props, slot_children, depth, &mut expanded_children)?;
+                    expand_one(
+                        ch,
+                        registry,
+                        props,
+                        slot_children,
+                        comp_depth,
+                        tag_depth + 1,
+                        active_stack,
+                        &mut expanded_children,
+                    )?;
                 }
 
                 let attrs = el
@@ -494,6 +646,19 @@ fn expand_one(
                 Ok(())
             }
         }
+    }
+}
+
+fn node_source_pos(node: &TemplateNode) -> &SourcePos {
+    match node {
+        TemplateNode::Element(el) => &el.pos,
+        TemplateNode::If { pos, .. }
+        | TemplateNode::For { pos, .. }
+        | TemplateNode::List { pos, .. }
+        | TemplateNode::State { pos, .. }
+        | TemplateNode::Bind { pos, .. }
+        | TemplateNode::Slot { pos, .. } => pos,
+        TemplateNode::Source(s) => &s.pos,
     }
 }
 
@@ -530,7 +695,7 @@ fn parse_component(
     let mut body = Vec::new();
     for ch in node.children() {
         if ch.is_element() {
-            body.push(parse_node(doc, ch, file)?);
+            body.push(parse_node(doc, ch, file, 1)?);
         }
     }
 
@@ -631,8 +796,15 @@ fn parse_node(
     doc: &roxmltree::Document<'_>,
     node: roxmltree::Node<'_, '_>,
     file: &str,
+    depth: usize,
 ) -> Result<TemplateNode, TemplateError> {
     let pos = node_pos(doc, node, file);
+    if depth > MAX_TAG_DEPTH {
+        return Err(TemplateError::at(
+            &pos,
+            format!("kedalaman tag melebihi batas maksimum ({MAX_TAG_DEPTH})"),
+        ));
+    }
     let tag = node.tag_name().name();
 
     match tag {
@@ -648,7 +820,7 @@ fn parse_node(
             let mut children = Vec::new();
             for ch in node.children() {
                 if ch.is_element() {
-                    children.push(parse_node(doc, ch, file)?);
+                    children.push(parse_node(doc, ch, file, depth + 1)?);
                 }
             }
             Ok(TemplateNode::If {
@@ -657,13 +829,16 @@ fn parse_node(
                 pos,
             })
         }
-        "for" => {
+        "for" | "list" => {
             let each_raw = node
                 .attribute("each")
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| {
-                    TemplateError::at(&pos, "<for> wajib memiliki atribut each=\"item in list\"")
+                    TemplateError::at(
+                        &pos,
+                        format!("<{tag}> wajib memiliki atribut each=\"item in list\""),
+                    )
                 })?;
             let (item_var, list_src) = each_raw.split_once(" in ").ok_or_else(|| {
                 TemplateError::at(
@@ -679,27 +854,88 @@ fn parse_node(
                 ));
             }
             let list_expr = Expr::parse(list_src.trim()).map_err(|err| {
-                TemplateError::at(&pos, format!("ekspresi list pada <for> tidak valid: {err}"))
+                TemplateError::at(
+                    &pos,
+                    format!("ekspresi list pada <{tag}> tidak valid: {err}"),
+                )
             })?;
             let key_expr = match node.attribute("key").map(str::trim).filter(|s| !s.is_empty()) {
                 Some(raw) => Some(Expr::parse(raw).map_err(|err| {
-                    TemplateError::at(&pos, format!("ekspresi key pada <for> tidak valid: {err}"))
+                    TemplateError::at(
+                        &pos,
+                        format!("ekspresi key pada <{tag}> tidak valid: {err}"),
+                    )
                 })?),
                 None => None,
             };
             let mut children = Vec::new();
             for ch in node.children() {
                 if ch.is_element() {
-                    children.push(parse_node(doc, ch, file)?);
+                    children.push(parse_node(doc, ch, file, depth + 1)?);
                 }
             }
-            Ok(TemplateNode::For {
-                item_var: item_var.to_owned(),
-                list_expr,
-                key_expr,
-                children,
+            if tag == "list" {
+                let item_height = node
+                    .attribute("item-height")
+                    .and_then(|s| s.trim().parse::<i32>().ok())
+                    .map(|h| h.clamp(16, 480));
+                Ok(TemplateNode::List {
+                    item_var: item_var.to_owned(),
+                    list_expr,
+                    key_expr,
+                    item_height,
+                    children,
+                    pos,
+                })
+            } else {
+                Ok(TemplateNode::For {
+                    item_var: item_var.to_owned(),
+                    list_expr,
+                    key_expr,
+                    children,
+                    pos,
+                })
+            }
+        }
+        "state" => {
+            let name = node
+                .attribute("name")
+                .map(str::trim)
+                .filter(|s| is_valid_ident(s))
+                .ok_or_else(|| {
+                    TemplateError::at(&pos, "<state> wajib memiliki atribut 'name' yang valid")
+                })?
+                .to_owned();
+            let default_expr = node
+                .attribute("default")
+                .map(str::trim)
+                .unwrap_or("''")
+                .to_owned();
+            let persist = matches!(
+                node.attribute("persist").map(str::trim),
+                Some("true" | "1" | "yes")
+            );
+            Ok(TemplateNode::State {
+                name,
+                default_expr,
+                persist,
                 pos,
             })
+        }
+        "bind" => {
+            let key = node
+                .attribute("key")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| TemplateError::at(&pos, "<bind> wajib memiliki atribut 'key'"))?
+                .to_owned();
+            let action = node
+                .attribute("action")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| TemplateError::at(&pos, "<bind> wajib memiliki atribut 'action'"))?
+                .to_owned();
+            Ok(TemplateNode::Bind { key, action, pos })
         }
         "slot" => Ok(TemplateNode::Slot {
             name: node.attribute("name").map(str::to_owned),
@@ -739,6 +975,9 @@ fn parse_node(
                         })?;
                         events.push((name.to_owned(), expr));
                     }
+                    Some(NS_XSI) => {
+                        // Ignore XML Schema hints (`xsi:noNamespaceSchemaLocation`) at runtime.
+                    }
                     Some(other_ns) => {
                         return Err(TemplateError::at(
                             &pos,
@@ -764,7 +1003,7 @@ fn parse_node(
             let mut children = Vec::new();
             for ch in node.children() {
                 if ch.is_element() {
-                    children.push(parse_node(doc, ch, file)?);
+                    children.push(parse_node(doc, ch, file, depth + 1)?);
                 }
             }
 
@@ -826,16 +1065,26 @@ fn parse_source(
             cmd: cmd.to_owned(),
         },
         (None, Some(cmd)) => {
+            let allow_high_freq = matches!(
+                node.attribute("allow-high-freq").map(str::trim),
+                Some("true" | "1" | "yes")
+            );
             let interval_raw = node.attribute("interval").unwrap_or("60s");
-            let parsed_secs = parse_duration_secs(interval_raw, &pos)?;
-            if parsed_secs < 2 {
-                eprintln!(
-                    "ashell: peringatan {pos}: <source name=\"{name}\"> interval {interval_raw} terlalu cepat (< 2s); pertimbangkan exec-stream"
-                );
-            }
+            let parsed_ms = parse_duration_ms(interval_raw, &pos)?;
+            let interval_ms = if allow_high_freq {
+                parsed_ms.max(100)
+            } else {
+                if parsed_ms < 1000 {
+                    eprintln!(
+                        "shellie: peringatan {pos}: <source name=\"{name}\"> interval {interval_raw} di-clamp ke 1s (tambahkan allow-high-freq=\"true\" bila memang perlu)"
+                    );
+                }
+                parsed_ms.max(1000)
+            };
             SourceKind::Exec {
                 cmd: cmd.to_owned(),
-                interval_secs: parsed_secs.max(1),
+                interval_ms,
+                allow_high_freq,
             }
         }
         (Some(_), Some(_)) => {
@@ -856,6 +1105,7 @@ fn parse_source(
         name,
         kind,
         format,
+        owner_overlay: None,
         pos,
     })
 }
@@ -867,36 +1117,40 @@ impl fmt::Display for SourcePos {
 }
 
 pub fn parse_duration_secs(raw: &str, pos: &SourcePos) -> Result<u64, TemplateError> {
+    Ok((parse_duration_ms(raw, pos)? / 1000).max(1))
+}
+
+pub fn parse_duration_ms(raw: &str, pos: &SourcePos) -> Result<u64, TemplateError> {
     let s = raw.trim().to_lowercase();
     if let Some(v) = s.strip_suffix("ms") {
         let ms: u64 = v
             .trim()
             .parse()
             .map_err(|_| TemplateError::at(pos, format!("durasi tidak valid: '{raw}'")))?;
-        Ok((ms / 1000).max(1))
+        Ok(ms.max(1))
     } else if let Some(v) = s.strip_suffix('h') {
         let h: u64 = v
             .trim()
             .parse()
             .map_err(|_| TemplateError::at(pos, format!("durasi tidak valid: '{raw}'")))?;
-        Ok(h.saturating_mul(3600).max(1))
+        Ok(h.saturating_mul(3_600_000).max(1000))
     } else if let Some(v) = s.strip_suffix('m') {
         let m: u64 = v
             .trim()
             .parse()
             .map_err(|_| TemplateError::at(pos, format!("durasi tidak valid: '{raw}'")))?;
-        Ok(m.saturating_mul(60).max(1))
+        Ok(m.saturating_mul(60_000).max(1000))
     } else if let Some(v) = s.strip_suffix('s') {
         let secs: u64 = v
             .trim()
             .parse()
             .map_err(|_| TemplateError::at(pos, format!("durasi tidak valid: '{raw}'")))?;
-        Ok(secs.max(1))
+        Ok(secs.saturating_mul(1000).max(1000))
     } else {
         let secs: u64 = s
             .parse()
             .map_err(|_| TemplateError::at(pos, format!("durasi tidak valid: '{raw}'")))?;
-        Ok(secs.max(1))
+        Ok(secs.saturating_mul(1000).max(1000))
     }
 }
 
@@ -915,13 +1169,13 @@ fn is_valid_ident(s: &str) -> bool {
 fn wrap_with_implicit_namespaces(source: &str) -> String {
     let cleaned = strip_xml_prolog_preserving_lines(source);
     let mut out = String::with_capacity(cleaned.len() + 96);
-    out.push_str("<ashell-root xmlns:class=\"");
+    out.push_str("<shellie-root xmlns:class=\"");
     out.push_str(NS_CLASS);
     out.push_str("\" xmlns:on=\"");
     out.push_str(NS_ON);
     out.push_str("\">\n");
     out.push_str(&cleaned);
-    out.push_str("\n</ashell-root>");
+    out.push_str("\n</shellie-root>");
     out
 }
 
@@ -950,8 +1204,8 @@ mod tests {
 
     #[test]
     fn parses_and_expands_bento_card_and_mini_media_examples() {
-        let bento_src = include_str!("../../docs/v2/examples/widgets/BentoCard.xml");
-        let mini_src = include_str!("../../docs/v2/examples/widgets/mini-media.xml");
+        let bento_src = include_str!("../../docs/archive/v2/examples/widgets/BentoCard.xml");
+        let mini_src = include_str!("../../docs/archive/v2/examples/widgets/mini-media.xml");
 
         let bento_file = parse_file("BentoCard.xml", bento_src).expect("parse BentoCard.xml");
         assert_eq!(bento_file.components.len(), 1);
@@ -967,7 +1221,7 @@ mod tests {
         let expanded = expand_nodes(&mini_file.nodes, &reg).expect("expand mini-media.xml");
         assert_eq!(expanded.len(), 1);
 
-        // Root is <window name="ashell-mini-media"> containing the expanded <box class="bento-card accent-sky">
+        // Root is <window name="shellie-mini-media"> containing the expanded <box class="bento-card accent-sky">
         let TemplateNode::Element(win) = &expanded[0] else {
             panic!("expected window element");
         };
@@ -1019,7 +1273,7 @@ mod tests {
 
     #[test]
     fn parses_and_expands_declarative_bar_example() {
-        let bar_src = include_str!("../../docs/v2/examples/widgets/bar.xml");
+        let bar_src = include_str!("../../docs/archive/v2/examples/widgets/bar.xml");
         let bar_file = parse_file("bar.xml", bar_src).expect("parse bar.xml");
         let expanded = expand_nodes(&bar_file.nodes, &ComponentRegistry::new())
             .expect("expand bar.xml");
@@ -1044,21 +1298,57 @@ mod tests {
         assert_eq!(err.file, "bad_expr.xml");
         assert_eq!(err.line, 2);
 
-        // Cyclic component reference must error cleanly without stack overflow.
-        let cycle = "<component name=\"Loop\"><Loop /></component><Loop />";
+        // Indirect cyclic component reference A -> B -> A must error cleanly with cycle path.
+        let cycle = "<component name=\"Alpha\"><Beta /></component><component name=\"Beta\"><Alpha /></component><Alpha />";
         let pf = parse_file("cycle.xml", cycle).unwrap();
         let mut reg = ComponentRegistry::new();
         for c in pf.components {
             reg.register(c);
         }
-        assert!(expand_nodes(&pf.nodes, &reg).is_err());
+        let err = expand_nodes(&pf.nodes, &reg).unwrap_err();
+        assert!(err.message.contains("Alpha -> Beta -> Alpha"), "msg={}", err.message);
+
+        // Excessively nested tags (> 32) must be rejected.
+        let deep = format!("{}<label text=\"x\" />{}", "<box>".repeat(34), "</box>".repeat(34));
+        assert!(parse_file("deep.xml", &deep).is_err());
+    }
+
+    #[test]
+    fn clamps_source_interval_unless_allow_high_freq() {
+        let clamped_xml = r#"<source name="fast" exec="echo 1" interval="200ms" />"#;
+        let pf = parse_file("src.xml", clamped_xml).unwrap();
+        let TemplateNode::Source(s) = &pf.nodes[0] else {
+            panic!("expected source");
+        };
+        assert_eq!(
+            s.kind,
+            SourceKind::Exec {
+                cmd: "echo 1".to_owned(),
+                interval_ms: 1000,
+                allow_high_freq: false,
+            }
+        );
+
+        let allowed_xml = r#"<source name="fast" exec="echo 1" interval="250ms" allow-high-freq="true" />"#;
+        let pf2 = parse_file("src2.xml", allowed_xml).unwrap();
+        let TemplateNode::Source(s2) = &pf2.nodes[0] else {
+            panic!("expected source");
+        };
+        assert_eq!(
+            s2.kind,
+            SourceKind::Exec {
+                cmd: "echo 1".to_owned(),
+                interval_ms: 250,
+                allow_high_freq: true,
+            }
+        );
     }
 
     #[test]
     fn parses_multi_root_source_and_window_in_same_file() {
         let src = r#"
 <source name="updates" exec="checkupdates | wc -l" interval="1800s" format="text" />
-<source name="pomodoro" exec-stream="~/.config/ashell/scripts/pomodoro.sh" format="json" />
+<source name="pomodoro" exec-stream="~/.config/shellie/scripts/pomodoro.sh" format="json" />
 <window name="updates-pill" layer="top" anchor="top right">
   <button if="source.updates != '0'" on:click="shell.spawn('alacritty')">
     <label text="{{ source.updates }}" />

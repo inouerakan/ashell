@@ -11,6 +11,65 @@ use gtk4::prelude::*;
 pub use builtins::{resolve_shader_source, watch_shader_dirs};
 pub use gl_runner::{GlRunner, ShaderUniforms};
 
+pub const MAX_CONCURRENT_GL_AREAS: usize = 2;
+pub const MIN_SHADER_DURATION_MS: u32 = 50;
+pub const MAX_SHADER_DURATION_MS: u32 = 1000;
+pub const SLOW_FRAME_THRESHOLD_SECS: f64 = 0.028;
+pub const SLOW_FRAME_FALLBACK_STREAK: u8 = 3;
+
+thread_local! {
+    static ACTIVE_GL_AREAS: Cell<usize> = const { Cell::new(0) };
+    static SHADER_FALLBACK_COUNT: Cell<u64> = const { Cell::new(0) };
+    static POWER_SAVER_ACTIVE: Cell<bool> = const { Cell::new(false) };
+    static POWER_SAVER_LITE_ANIM: Cell<bool> = const { Cell::new(true) };
+    static ACTIVE_ANIM_TICKS: Cell<usize> = const { Cell::new(0) };
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AnimPerfSnapshot {
+    pub active_ticks: usize,
+    pub active_gl_areas: usize,
+    pub shader_fallbacks: u64,
+    pub power_saver_downgrade: bool,
+}
+
+pub fn set_power_saver_active(active: bool) {
+    POWER_SAVER_ACTIVE.with(|c| c.set(active));
+}
+
+pub fn set_power_saver_lite_anim(enabled: bool) {
+    POWER_SAVER_LITE_ANIM.with(|c| c.set(enabled));
+}
+
+pub fn should_downgrade_shader_for_power_saver() -> bool {
+    POWER_SAVER_LITE_ANIM.with(Cell::get) && POWER_SAVER_ACTIVE.with(Cell::get)
+}
+
+pub fn record_tick_started() {
+    ACTIVE_ANIM_TICKS.with(|c| c.set(c.get().saturating_add(1)));
+}
+
+pub fn record_tick_stopped() {
+    ACTIVE_ANIM_TICKS.with(|c| c.set(c.get().saturating_sub(1)));
+}
+
+pub fn record_shader_fallback() {
+    SHADER_FALLBACK_COUNT.with(|c| c.set(c.get().saturating_add(1)));
+}
+
+pub fn can_acquire_gl_area() -> bool {
+    ACTIVE_GL_AREAS.with(|c| c.get() < MAX_CONCURRENT_GL_AREAS)
+}
+
+pub fn anim_perf_snapshot() -> AnimPerfSnapshot {
+    AnimPerfSnapshot {
+        active_ticks: ACTIVE_ANIM_TICKS.with(Cell::get),
+        active_gl_areas: ACTIVE_GL_AREAS.with(Cell::get),
+        shader_fallbacks: SHADER_FALLBACK_COUNT.with(Cell::get),
+        power_saver_downgrade: should_downgrade_shader_for_power_saver(),
+    }
+}
+
 /// Captured premultiplied RGBA8 snapshot of a GTK4 child widget.
 pub struct CapturedTexture {
     pub tex_width: i32,
@@ -118,6 +177,7 @@ impl TransientShaderView {
             on_error: Some(Rc::new(on_error)),
         }));
         let disposed = Rc::new(Cell::new(false));
+        ACTIVE_GL_AREAS.with(|c| c.set(c.get().saturating_add(1)));
 
         // Compile shader & upload texture once the GL context is ready on realize.
         {
@@ -215,6 +275,7 @@ impl TransientShaderView {
         if self.disposed.replace(true) {
             return;
         }
+        ACTIVE_GL_AREAS.with(|c| c.set(c.get().saturating_sub(1)));
         if self.gl_area.is_realized() {
             self.gl_area.make_current();
         }
@@ -232,7 +293,7 @@ impl TransientShaderView {
 }
 
 fn trigger_error(inner: &Rc<RefCell<TransientInner>>, msg: String) {
-    eprintln!("ashell: shader error (fallback ke spring-drop):\n{msg}");
+    eprintln!("shellie: shader error (fallback ke spring-drop):\n{msg}");
     let cb = {
         let Ok(mut guard) = inner.try_borrow_mut() else {
             return;

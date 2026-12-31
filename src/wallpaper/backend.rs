@@ -27,7 +27,7 @@ fn ensure_daemon() -> Result<(), String> {
     }
 
     // Launch detached via `sh` and immediately reap `sh` so `awww-daemon` is
-    // reparented to PID 1 and can never remain a zombie child of `ashell`.
+    // reparented to PID 1 and can never remain a zombie child of `shellie`.
     let status = Command::new("sh")
         .args(["-c", "awww-daemon </dev/null >/dev/null 2>&1 &"])
         .stdin(Stdio::null())

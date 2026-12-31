@@ -26,15 +26,15 @@ pub fn is_remote_art_url(url: &str) -> bool {
     trimmed.starts_with("https://") || trimmed.starts_with("http://")
 }
 
-/// Resolves `~/.cache/ashell/art` (honoring `$XDG_CACHE_HOME`).
+/// Resolves `~/.cache/shellie/art` (honoring `$XDG_CACHE_HOME`).
 pub fn art_cache_dir() -> PathBuf {
     if let Some(xdg) = env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
-        return PathBuf::from(xdg).join("ashell/art");
+        return PathBuf::from(xdg).join("shellie/art");
     }
     if let Some(home) = env::var_os("HOME").filter(|v| !v.is_empty()) {
-        return PathBuf::from(home).join(".cache/ashell/art");
+        return PathBuf::from(home).join(".cache/shellie/art");
     }
-    std::env::temp_dir().join("ashell-art-cache")
+    std::env::temp_dir().join("shellie-art-cache")
 }
 
 /// Computes a deterministic 64-bit FNV-1a hex digest for cache filenames (zero extra crates).
@@ -153,7 +153,7 @@ impl ArtCacheWorker {
             .name("media-art-worker".into())
             .spawn(move || run_worker(cmd_rx, ev_tx, gen_ref, cache_dir))
         {
-            eprintln!("ashell: gagal spawn media-art-worker: {err}");
+            eprintln!("shellie: gagal spawn media-art-worker: {err}");
         }
     }
 }
@@ -256,7 +256,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("ashell_art_cache_test_{nanos}"));
+        let dir = std::env::temp_dir().join(format!("shellie_art_cache_test_{nanos}"));
         fs::create_dir_all(&dir).unwrap();
 
         for i in 0..25u64 {

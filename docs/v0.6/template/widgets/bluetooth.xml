@@ -1,0 +1,54 @@
+<!-- shellie-template: v0.6 -->
+<window xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:noNamespaceSchemaLocation="../shellie.xsd"
+        xmlns:class="urn:shellie:class"
+        xmlns:on="urn:shellie:on"
+        name="shellie-bluetooth"
+        output="focused"
+        layer="overlay"
+        anchor="top right"
+        follow-bar="true"
+        bar-gap="8"
+        margin-right="12"
+        exclusive="false"
+        keyboard="exclusive"
+        overlay-group="true"
+        lazy-mount="true"
+        visible="overlay.active == 'bluetooth'"
+        anim-in="shader('silk-bloom.glsl', duration: 380ms, origin: 'top right')"
+        anim-out="shader('pop-burst.glsl', duration: 420ms)">
+  <bind key="Escape" action="overlay.close()" />
+
+  <box orientation="vertical" class="panel-surface" spacing="12" width="360">
+    <PanelHeader title="Bluetooth" subtitle="{{ bluetooth.powered ? (bluetooth.discovering ? 'Memindai...' : (bluetooth.connected_count + ' terhubung')) : 'Nonaktif' }}">
+      <switch active="bluetooth.powered" on:toggle="bluetooth.toggle()" />
+    </PanelHeader>
+
+    <if test="!bluetooth.available">
+      <label class="empty-state" text="Adapter Bluetooth tidak ditemukan" halign="center" />
+    </if>
+
+    <if test="bluetooth.available &amp;&amp; bluetooth.powered">
+      <scroll max-height="256">
+        <list each="dev in bluetooth.devices" key="dev.address" item-height="54">
+          <button class="row-item"
+                  class:bt-connected="dev.connected"
+                  on:click="dev.connected ? bluetooth.disconnect(dev.address) : bluetooth.connect(dev.address)">
+            <box spacing="10" valign="center">
+              <box class="icon-badge"
+                   class:badge-sky="dev.connected"
+                   halign="center" valign="center" hexpand="false" vexpand="false">
+                <icon name="{{ dev.icon | default('bluetooth-active-symbolic') }}" size="16" hexpand="true" vexpand="true" halign="center" valign="center" />
+              </box>
+              <box orientation="vertical" spacing="1" hexpand="true">
+                <label text="{{ dev.name }}" class="row-title" halign="start" ellipsize="end" />
+                <label text="{{ dev.connected ? 'Terhubung' : (dev.paired ? 'Tersimpan' : 'Tersedia') }}" class="bento-sub" halign="start" />
+              </box>
+              <label if="dev.battery > 0" text="{{ dev.battery }}%" class="status-pill sage" />
+            </box>
+          </button>
+        </list>
+      </scroll>
+    </if>
+  </box>
+</window>

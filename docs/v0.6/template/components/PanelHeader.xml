@@ -1,0 +1,18 @@
+<!-- shellie-template: v0.6 -->
+<component xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+           xsi:noNamespaceSchemaLocation="../../shellie.xsd"
+           xmlns:class="urn:shellie:class"
+           xmlns:on="urn:shellie:on"
+           name="PanelHeader"
+           props="title, subtitle=''">
+  <box spacing="8" valign="center" class="panel-header">
+    <box orientation="vertical" spacing="2" hexpand="true">
+      <label text="{{ title }}" class="panel-header-title" halign="start" />
+      <label if="subtitle != ''" text="{{ subtitle }}" class="panel-header-sub" halign="start" />
+    </box>
+    <slot />
+    <button class="circle-btn" tooltip="Tutup (Esc)" on:click="overlay.close()">
+      <icon name="window-close-symbolic" size="14" />
+    </button>
+  </box>
+</component>

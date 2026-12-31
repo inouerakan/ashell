@@ -24,24 +24,29 @@ impl SpringParams {
         }
     }
 
-    /// Snappy preset (OSD, quick toggles, close transitions).
+    /// Snappy preset (responsive close transitions & quick interactions).
     pub const fn snappy() -> Self {
-        Self::new(0.85, 800.0, 0.0005)
+        Self::new(0.92, 460.0, 0.0002)
     }
 
-    /// Soft Pastel Bento default panel preset (organic yet responsive).
+    /// Slate Dark Soft Bento default preset (calm, precise indicator & cards).
     pub const fn bento() -> Self {
-        Self::new(0.78, 620.0, 0.0005)
+        Self::new(0.90, 360.0, 0.0002)
     }
 
-    /// Playful bouncy preset with subtle overshoot.
+    /// Gentle bouncy preset (alive yet calm, minimal overshoot).
     pub const fn bouncy() -> Self {
-        Self::new(0.65, 560.0, 0.0005)
+        Self::new(0.82, 340.0, 0.0002)
     }
 
-    /// Critically damped silky preset (zero bounce, smooth deceleration).
+    /// Soft plush preset (barely-there overshoot).
+    pub const fn mochi() -> Self {
+        Self::new(0.86, 310.0, 0.0002)
+    }
+
+    /// Critically damped silky preset (zero bounce, calm deceleration).
     pub const fn silky() -> Self {
-        Self::new(1.0, 420.0, 0.0005)
+        Self::new(1.00, 280.0, 0.0002)
     }
 
     pub fn sanitize(mut self) -> Self {
