@@ -431,6 +431,8 @@ impl DeclarativeHost {
         let mut out = String::new();
 
         out.push_str("=== WINDOWS ===\n");
+        let mut win_shell_subs = 0usize;
+        let mut win_widget_subs = 0usize;
         if let Some(ref rt) = guard.runtime {
             let snaps = rt.perf_snapshots();
             if snaps.is_empty() {
@@ -441,6 +443,8 @@ impl DeclarativeHost {
                     "NAME", "OUTPUT", "STATUS", "WIDGETS", "WIN_SUBS", "SUBS"
                 ));
                 for s in snaps {
+                    win_shell_subs += s.window_subs;
+                    win_widget_subs += s.subscription_count;
                     let st = if s.mounted { "mounted" } else { "unmounted" };
                     let out_lbl = if s.output.is_empty() { "-" } else { s.output.as_str() };
                     out.push_str(&format!(
@@ -491,9 +495,16 @@ impl DeclarativeHost {
             },
             anim.power_saver_downgrade
         ));
+        let total_subs = guard.bus.subscriber_count();
+        let active_window_subs = win_shell_subs + win_widget_subs;
+        let internal_subs = total_subs.saturating_sub(active_window_subs);
         out.push_str(&format!(
-            "  total_statebus_subs   = {}\n  pending_coalesced     = {}\n",
-            guard.bus.subscriber_count(),
+            "  window_subs           = {} (shell={}, widgets={})\n  internal_subs         = {}\n  total_statebus_subs   = {}\n  pending_coalesced     = {}\n",
+            active_window_subs,
+            win_shell_subs,
+            win_widget_subs,
+            internal_subs,
+            total_subs,
             guard.bus.pending_coalesced_count()
         ));
         out

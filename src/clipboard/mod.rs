@@ -177,6 +177,12 @@ fn run_worker(
     for img in initial_evicted {
         store::remove_image_if_unused(&img, &history);
     }
+    if let Some(cache_dir) = store::image_cache_dir() {
+        let swept = store::sweep_orphan_images(&cache_dir, &history);
+        if swept > 0 {
+            eprintln!("shellie: membersihkan {swept} file gambar clipboard yatim");
+        }
+    }
 
     while let Ok(cmd) = cmd_rx.recv_blocking() {
         match cmd {
@@ -274,6 +280,9 @@ fn run_worker(
                     .collect();
                 for img in images {
                     let _ = std::fs::remove_file(img);
+                }
+                if let Some(cache_dir) = store::image_cache_dir() {
+                    let _ = store::sweep_orphan_images(&cache_dir, &history);
                 }
                 if let Err(err) = store::save_history(&history) {
                     eprintln!("shellie: gagal menyimpan clipboard history: {err}");

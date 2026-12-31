@@ -209,9 +209,24 @@ fn try_handle_local_cli(args: &[String]) -> Option<glib::ExitCode> {
             }
             None
         }
+        ("preset", Some("--help" | "-h" | "help")) => {
+            println!("Pemakaian: shellie preset <subcommand>");
+            println!("  list                         Daftar preset bawaan & eksternal");
+            println!("  use <nama>                   Pindah direktori baca ke preset aktif (tidak menimpa ~/.config/shellie/colors.css)");
+            println!("  init <nama>                  Buat kerangka preset baru di ~/.config/shellie/presets/<nama>/");
+            println!("  install <git-url> [nama] [--trust]  Clone & pasang preset komunitas");
+            println!("  trust <nama>                 Setujui eksekusi <source>/shell.spawn untuk preset pihak ketiga");
+            println!("  remove <nama>                Hapus preset eksternal");
+            println!();
+            println!("Kontrak Cold Start vs Preset:");
+            println!("  - Tanpa preset eksternal, shellie membaca ~/.config/shellie/ langsung (shell.preset = \"default\").");
+            println!("  - `shellie preset use <nama>` hanya mengganti preset aktif & state active_preset; colors.css pengguna tidak ditimpa.");
+            println!("  - Untuk mereset template bawaan, gunakan `shellie template reset [file]` (backup .bak otomatis; colors.css dilindungi).");
+            Some(glib::ExitCode::SUCCESS)
+        }
         ("preset", _) => {
             eprintln!(
-                "shellie: subcommand preset tidak dikenal (pakai: shellie preset list | use <nama> | init <nama> | install <git-url> [nama] [--trust] | remove <nama> | trust <nama>)"
+                "shellie: subcommand preset tidak dikenal (pakai: shellie preset --help)"
             );
             Some(glib::ExitCode::FAILURE)
         }
@@ -1100,7 +1115,14 @@ fn build_ui(app: &gtk4::Application) -> AppState {
                     engine::bridge::bump_css_version(&bus_p);
                     decl.apply_bundle_with_trust(loaded.bundle, loaded.watch_dirs, commands_allowed);
                     *active_name_ref.borrow_mut() = loaded.manifest.name.clone();
-                    bus_p.set("shell.preset", loaded.manifest.name.as_str());
+                    let bus_preset_label = if loaded.root_dir.is_none()
+                        && loaded.manifest.name == preset::BUILTIN_PRESET_NAME
+                    {
+                        "default"
+                    } else {
+                        loaded.manifest.name.as_str()
+                    };
+                    bus_p.set("shell.preset", bus_preset_label);
                     if persist
                         && let Err(err) = preset::save_preset_name(&loaded.manifest.name)
                     {

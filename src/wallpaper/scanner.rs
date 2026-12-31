@@ -66,6 +66,10 @@ fn parse_xdg_pictures_dir(content: &str, home: &Path) -> Option<PathBuf> {
 }
 
 pub fn cache_dir() -> Option<PathBuf> {
+    Some(crate::engine::image_cache::thumbs_wallpaper_dir())
+}
+
+pub fn legacy_cache_dir() -> Option<PathBuf> {
     let base = env::var_os("XDG_CACHE_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
@@ -267,6 +271,12 @@ pub fn ensure_thumbnail(cache_root: &Path, source: &Path) -> Result<PathBuf, Str
         let _ = fs::remove_file(&tmp_path);
         format!("gagal menyimpan thumbnail: {err}")
     })?;
+
+    let _ = crate::engine::image_cache::prune_disk_cache(
+        &crate::engine::image_cache::thumbs_cache_dir(),
+        crate::engine::image_cache::MAX_THUMB_DISK_FILES,
+        crate::engine::image_cache::MAX_THUMB_DISK_BYTES,
+    );
 
     Ok(dest)
 }

@@ -313,6 +313,36 @@ pub fn remove_image_if_unused(path: &Path, remaining: &[ClipboardEntry]) {
     }
 }
 
+/// Removes any cached image files (or leftover `.tmp` files) inside `cache_dir`
+/// that are no longer referenced by any entry in `entries`.
+pub fn sweep_orphan_images(cache_dir: &Path, entries: &[ClipboardEntry]) -> usize {
+    let Ok(read_dir) = fs::read_dir(cache_dir) else {
+        return 0;
+    };
+    let live_names: std::collections::HashSet<std::ffi::OsString> = entries
+        .iter()
+        .filter_map(|e| match &e.content {
+            ClipboardContent::Image { path, .. } => path.file_name().map(ToOwned::to_owned),
+            ClipboardContent::Text { .. } => None,
+        })
+        .collect();
+
+    let mut removed = 0usize;
+    for entry in read_dir.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let is_live = path
+            .file_name()
+            .is_some_and(|name| live_names.contains(name));
+        if !is_live && fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -385,5 +415,43 @@ mod tests {
         fs::write(&path, "invalid json").unwrap();
         assert!(load_history_from(&path).is_empty());
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn sweeps_orphan_and_temp_clipboard_images_safely() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("shellie_clip_sweep_{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+
+        let kept = dir.join("kept.png");
+        let orphan = dir.join("orphan.png");
+        let leftover_tmp = dir.join("abc.tmp.png");
+        fs::write(&kept, b"png").unwrap();
+        fs::write(&orphan, b"old").unwrap();
+        fs::write(&leftover_tmp, b"tmp").unwrap();
+
+        let entries = vec![
+            text_entry("hello"),
+            ClipboardEntry {
+                id: 42,
+                content: ClipboardContent::Image {
+                    path: kept.clone(),
+                    mime: "image/png".to_owned(),
+                    bytes: 3,
+                },
+                copied_at: 1,
+            },
+        ];
+
+        let removed = sweep_orphan_images(&dir, &entries);
+        assert_eq!(removed, 2);
+        assert!(kept.exists());
+        assert!(!orphan.exists());
+        assert!(!leftover_tmp.exists());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

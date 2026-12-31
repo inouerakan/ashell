@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+
+    steps:
+      - name: Install system dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            git \
+            rust \
+            gtk4 \
+            gtk4-layer-shell \
+            libxml2 \
+            pkgconf
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate XML templates against shellie.xsd
+        run: |
+          xmllint --noout --schema docs/v0.6/schema/shellie.xsd \
+            docs/v0.6/template/components/*.xml \
+            docs/v0.6/template/widgets/*.xml
+
+      # Note: `cargo fmt --check` is omitted until a dedicated formatting commit formats the tree.
+
+      - name: Run Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run tests
+        run: cargo test

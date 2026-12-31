@@ -31,7 +31,8 @@ use super::value::Value;
 /// backend event always read well-typed defaults instead of `Null`.
 pub fn publish_defaults(bus: &StateBus) {
     bus.set("shell.version", env!("CARGO_PKG_VERSION"));
-    bus.set("shell.preset", "pastel-bento");
+    // Reports "default" when running Cold Start (`~/.config/shellie/`) without an external preset.
+    bus.set("shell.preset", "default");
     bus.set("shell.preset_trusted", true);
     bus.set("overlay.active", "");
     bus.set("overlay.target_output", "");
