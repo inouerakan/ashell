@@ -13,6 +13,7 @@ pub use anim_box::AnimBox;
 pub use easing::EasingCurve;
 pub use sliding_indicator::SlidingIndicator;
 pub use spring::SpringParams;
+#[allow(unused_imports)]
 pub use stagger::StaggerController;
 
 /// Built-in panel transition styles configurable from `config.json`.
@@ -226,8 +227,8 @@ impl Default for WorkspaceIndicatorConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            spring: "snappy".to_owned(),
-            stretch: 0.16,
+            spring: "bento".to_owned(),
+            stretch: 0.20,
         }
     }
 }
@@ -246,9 +247,9 @@ impl Default for StaggerConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            delay_ms: 22,
-            max_items: 8,
-            offset_y_px: 10.0,
+            delay_ms: 30,
+            max_items: 10,
+            offset_y_px: 12.0,
         }
     }
 }
@@ -275,6 +276,7 @@ impl Default for AnimationsConfig {
         spring_presets.insert("bento".to_owned(), SpringParams::bento());
         spring_presets.insert("snappy".to_owned(), SpringParams::snappy());
         spring_presets.insert("bouncy".to_owned(), SpringParams::bouncy());
+        spring_presets.insert("mochi".to_owned(), SpringParams::mochi());
         spring_presets.insert("silky".to_owned(), SpringParams::silky());
 
         let mut panels = HashMap::new();
@@ -284,7 +286,7 @@ impl Default for AnimationsConfig {
             enabled: true,
             reduce_motion: false,
             speed_multiplier: 1.0,
-            reveal_duration_ms: 220,
+            reveal_duration_ms: 340,
             spring_presets,
             workspace_indicator: WorkspaceIndicatorConfig::default(),
             stagger: StaggerConfig::default(),
@@ -323,6 +325,9 @@ impl AnimationsConfig {
             .entry("bouncy".to_owned())
             .or_insert_with(SpringParams::bouncy);
         self.spring_presets
+            .entry("mochi".to_owned())
+            .or_insert_with(SpringParams::mochi);
+        self.spring_presets
             .entry("silky".to_owned())
             .or_insert_with(SpringParams::silky);
 
@@ -339,6 +344,7 @@ impl AnimationsConfig {
 
     /// Resolves a lightweight entrance transform (`translateY(10px -> 0)` + `opacity`)
     /// for staggered Bento cards inside a panel.
+    #[allow(dead_code)]
     pub fn resolve_stagger_item(&self) -> ResolvedPanelAnim {
         let instant = !self.enabled || self.reduce_motion || !self.stagger.enabled;
         let open = AnimTransformSpec {
@@ -369,6 +375,7 @@ impl AnimationsConfig {
     }
 
     /// Resolves open/close animation for OSD pills (pop-origin with snappy spring by default).
+    #[allow(dead_code)]
     pub fn resolve_osd(&self, at_bottom: bool) -> ResolvedPanelAnim {
         if self.panels.contains_key("osd") {
             return self.resolve_panel("osd", at_bottom, 0.5);
@@ -405,6 +412,7 @@ impl AnimationsConfig {
     }
 
     /// Resolves open/close animation for notification toasts sliding in from their screen edge.
+    #[allow(dead_code)]
     pub fn resolve_toast(&self, from_right: bool, from_bottom: bool) -> ResolvedPanelAnim {
         if self.panels.contains_key("toasts") {
             return self.resolve_panel("toasts", from_bottom, if from_right { 1.0 } else { 0.0 });
@@ -450,6 +458,7 @@ impl AnimationsConfig {
     }
 
     /// Effective revealer duration for legacy `gtk4::Revealer`-based panels.
+    #[allow(dead_code)]
     pub fn effective_reveal_ms(&self) -> u32 {
         if !self.enabled {
             0
@@ -568,13 +577,19 @@ impl AnimationsConfig {
                 let ms = spec.duration_ms.unwrap_or(if is_close { 200 } else { 240 });
                 AnimMotion::Timed {
                     curve,
-                    duration_secs: (f64::from(ms.clamp(20, 2000))) / 1000.0,
+                    duration_secs: (f64::from(ms.clamp(
+                        shader::MIN_SHADER_DURATION_MS,
+                        shader::MAX_SHADER_DURATION_MS,
+                    ))) / 1000.0,
                 }
             } else if let Some(ms) = spec.duration_ms {
                 // Shaders typically apply their own internal easing (`smoothstep` / `pow`).
                 AnimMotion::Timed {
                     curve: EasingCurve::Linear,
-                    duration_secs: (f64::from(ms.clamp(20, 2000))) / 1000.0,
+                    duration_secs: (f64::from(ms.clamp(
+                        shader::MIN_SHADER_DURATION_MS,
+                        shader::MAX_SHADER_DURATION_MS,
+                    ))) / 1000.0,
                 }
             } else if spec.spring.is_some() || spec.spring_params.is_some() {
                 let fallback = if is_close {

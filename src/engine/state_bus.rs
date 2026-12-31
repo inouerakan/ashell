@@ -1,8 +1,10 @@
 #![allow(dead_code)]
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+
+use gtk4::glib;
 
 use super::value::Value;
 
@@ -42,13 +44,18 @@ impl ActionRegistry {
         name: impl Into<String>,
         handler: impl Fn(&[Value]) -> Result<(), String> + 'static,
     ) {
-        self.handlers
+        let prev = self
+            .handlers
             .borrow_mut()
             .insert(name.into(), Rc::new(handler));
+        drop(prev);
     }
 
     pub fn unregister(&self, name: &str) -> bool {
-        self.handlers.borrow_mut().remove(name).is_some()
+        let removed = self.handlers.borrow_mut().remove(name);
+        let existed = removed.is_some();
+        drop(removed);
+        existed
     }
 
     pub fn has_action(&self, name: &str) -> bool {
@@ -89,6 +96,13 @@ struct StateBusInner {
     any_subscribers: Vec<AnySubscriptionEntry>,
     id_to_key: HashMap<SubscriptionId, String>,
     next_id: u64,
+    // Frame-coalescing queue: deduplicates multiple UI callbacks scheduled in the same tick.
+    next_coalesce_id: u64,
+    pending_coalesced_order: Vec<u64>,
+    pending_coalesced_set: HashSet<u64>,
+    pending_coalesced_cbs: HashMap<u64, Rc<dyn Fn()>>,
+    flush_scheduled: bool,
+    flush_source: Option<glib::SourceId>,
 }
 
 /// Fine-grained reactive signal store + [`ActionRegistry`] living strictly on the GTK4 main
@@ -159,9 +173,6 @@ impl StateBus {
                 }
             }
 
-            // If storing or replacing a structured Value::Map/List (e.g. `source.weather` or
-            // `niri.active_window`), notify any fine-grained subscribers on descendant paths
-            // whose resolved sub-value changed (unless shadowed by an explicit leaf key).
             if matches!(new_val, Value::Map(_) | Value::List(_))
                 || matches!(old_cloned, Some(Value::Map(_) | Value::List(_)))
             {
@@ -270,7 +281,91 @@ impl StateBus {
         ids
     }
 
-    /// Subscribes to ALL key changes (used by `ashell inspect --watch`).
+    /// Subscribes one callback to multiple keys with **frame coalescing**: when several
+    /// referenced signals mutate in the same tick (e.g. startup or wake from suspend),
+    /// `callback` runs at most once during the next main-loop idle pass.
+    pub fn subscribe_many_coalesced<I, S>(
+        &self,
+        keys: I,
+        callback: impl Fn() + 'static,
+    ) -> Vec<SubscriptionId>
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let coalesce_id = {
+            let mut guard = self.inner.borrow_mut();
+            guard.next_coalesce_id = guard.next_coalesce_id.wrapping_add(1).max(1);
+            guard.next_coalesce_id
+        };
+        let cb: Rc<dyn Fn()> = Rc::new(callback);
+        let mut ids = Vec::new();
+        for key in keys {
+            let bus_ref = self.clone();
+            let cb_clone = Rc::clone(&cb);
+            ids.push(self.subscribe(key, move |_| {
+                bus_ref.enqueue_coalesced(coalesce_id, Rc::clone(&cb_clone));
+            }));
+        }
+        ids
+    }
+
+    fn enqueue_coalesced(&self, coalesce_id: u64, cb: Rc<dyn Fn()>) {
+        let should_schedule = {
+            let mut guard = self.inner.borrow_mut();
+            if guard.pending_coalesced_set.insert(coalesce_id) {
+                guard.pending_coalesced_order.push(coalesce_id);
+                guard.pending_coalesced_cbs.insert(coalesce_id, cb);
+            }
+            if !guard.flush_scheduled {
+                guard.flush_scheduled = true;
+                true
+            } else {
+                false
+            }
+        };
+
+        if should_schedule {
+            let bus_flush = self.clone();
+            let src_id = glib::idle_add_local_once(move || {
+                bus_flush.inner.borrow_mut().flush_source = None;
+                bus_flush.flush_coalesced();
+            });
+            self.inner.borrow_mut().flush_source = Some(src_id);
+        }
+    }
+
+    /// Runs all queued frame-coalesced callbacks immediately (deduplicated per subscriber).
+    pub fn flush_coalesced(&self) -> usize {
+        let (batch, leftover_cbs, pending_src) = {
+            let mut guard = self.inner.borrow_mut();
+            guard.flush_scheduled = false;
+            let src = guard.flush_source.take();
+            guard.pending_coalesced_set.clear();
+            let order = std::mem::take(&mut guard.pending_coalesced_order);
+            let mut cbs = std::mem::take(&mut guard.pending_coalesced_cbs);
+            let batch = order
+                .into_iter()
+                .filter_map(|id| cbs.remove(&id))
+                .collect::<Vec<_>>();
+            (batch, cbs, src)
+        };
+        drop(leftover_cbs);
+        if let Some(src) = pending_src {
+            src.remove();
+        }
+        let count = batch.len();
+        for cb in batch {
+            cb();
+        }
+        count
+    }
+
+    pub fn pending_coalesced_count(&self) -> usize {
+        self.inner.borrow().pending_coalesced_order.len()
+    }
+
+    /// Subscribes to ALL key changes (used by `shellie inspect --watch`).
     pub fn subscribe_any(&self, callback: impl Fn(&str, &Value) + 'static) -> SubscriptionId {
         let mut guard = self.inner.borrow_mut();
         guard.next_id = guard.next_id.wrapping_add(1).max(1);
@@ -283,31 +378,68 @@ impl StateBus {
     }
 
     /// Detaches a single subscription by ID (supports both key-specific and wildcard subscriptions).
+    /// Removed callback closures are dropped strictly after releasing `RefCell`'s mutable borrow
+    /// so nested `SubscriptionGroup::drop()` calls can unsubscribe safely without panicking.
     pub fn unsubscribe(&self, id: SubscriptionId) -> bool {
-        let mut guard = self.inner.borrow_mut();
-        if let Some(key) = guard.id_to_key.remove(&id) {
-            let mut remove_bucket = false;
-            let mut removed = false;
-            if let Some(entries) = guard.subscribers.get_mut(&key) {
-                let before = entries.len();
-                entries.retain(|e| e.id != id);
-                removed = entries.len() < before;
-                remove_bucket = entries.is_empty();
+        let (removed_keyed, removed_any): (Option<SubscriptionEntry>, Option<AnySubscriptionEntry>) =
+        {
+            let mut guard = self.inner.borrow_mut();
+            if let Some(key) = guard.id_to_key.remove(&id) {
+                let mut extracted = None;
+                let mut remove_bucket = false;
+                if let Some(entries) = guard.subscribers.get_mut(&key) {
+                    if let Some(idx) = entries.iter().position(|e| e.id == id) {
+                        extracted = Some(entries.remove(idx));
+                    }
+                    remove_bucket = entries.is_empty();
+                }
+                if remove_bucket {
+                    guard.subscribers.remove(&key);
+                }
+                (extracted, None)
+            } else {
+                let extracted = guard
+                    .any_subscribers
+                    .iter()
+                    .position(|e| e.id == id)
+                    .map(|idx| guard.any_subscribers.remove(idx));
+                (None, extracted)
             }
-            if remove_bucket {
-                guard.subscribers.remove(&key);
-            }
-            return removed;
-        }
-        let before = guard.any_subscribers.len();
-        guard.any_subscribers.retain(|e| e.id != id);
-        guard.any_subscribers.len() < before
+        };
+        let existed = removed_keyed.is_some() || removed_any.is_some();
+        drop(removed_keyed);
+        drop(removed_any);
+        existed
     }
 
     pub fn unsubscribe_all(&self, ids: &[SubscriptionId]) {
-        for &id in ids {
-            self.unsubscribe(id);
+        if ids.is_empty() {
+            return;
         }
+        let (removed_keyed, removed_any): (Vec<SubscriptionEntry>, Vec<AnySubscriptionEntry>) = {
+            let mut guard = self.inner.borrow_mut();
+            let mut keyed = Vec::new();
+            let mut any = Vec::new();
+            for &id in ids {
+                if let Some(key) = guard.id_to_key.remove(&id) {
+                    let mut remove_bucket = false;
+                    if let Some(entries) = guard.subscribers.get_mut(&key) {
+                        if let Some(idx) = entries.iter().position(|e| e.id == id) {
+                            keyed.push(entries.remove(idx));
+                        }
+                        remove_bucket = entries.is_empty();
+                    }
+                    if remove_bucket {
+                        guard.subscribers.remove(&key);
+                    }
+                } else if let Some(idx) = guard.any_subscribers.iter().position(|e| e.id == id) {
+                    any.push(guard.any_subscribers.remove(idx));
+                }
+            }
+            (keyed, any)
+        };
+        drop(removed_keyed);
+        drop(removed_any);
     }
 
     pub fn subscriber_count(&self) -> usize {
@@ -348,7 +480,7 @@ fn resolve_nested_from_map(values: &HashMap<String, Value>, path: &str) -> Optio
 }
 
 /// RAII group that automatically unsubscribes all registered [`SubscriptionId`]s when dropped
-/// (useful when unmounting dynamic `<for>` rows or reloading templates).
+/// (useful when unmounting dynamic `<for>` rows, lazy overlays, or reloading templates).
 pub struct SubscriptionGroup {
     bus: StateBus,
     ids: Vec<SubscriptionId>,
@@ -368,6 +500,14 @@ impl SubscriptionGroup {
 
     pub fn extend(&mut self, ids: impl IntoIterator<Item = SubscriptionId>) {
         self.ids.extend(ids);
+    }
+
+    pub fn len(&self) -> usize {
+        self.ids.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty()
     }
 
     pub fn clear(&mut self) {
@@ -405,15 +545,12 @@ mod tests {
         assert_eq!(hits.get(), 1);
         assert_eq!(*last.borrow(), Value::Int(50));
 
-        // Same value -> no callback invocation.
         assert!(!bus.set("audio.volume", 50i64));
         assert_eq!(hits.get(), 1);
 
-        // Unrelated key -> no callback invocation.
         assert!(bus.set("clock.time", "17:00"));
         assert_eq!(hits.get(), 1);
 
-        // Changed value -> fires again.
         assert!(bus.set("audio.volume", 75i64));
         assert_eq!(hits.get(), 2);
         assert_eq!(*last.borrow(), Value::Int(75));
@@ -424,6 +561,30 @@ mod tests {
 
         assert!(bus.set("audio.volume", 80i64));
         assert_eq!(hits.get(), 2);
+    }
+
+    #[test]
+    fn frame_coalescing_deduplicates_multi_key_updates() {
+        let bus = StateBus::new();
+        let hits = Rc::new(Cell::new(0usize));
+        let hits_cb = Rc::clone(&hits);
+        let ids = bus.subscribe_many_coalesced(["media.title", "media.artist", "media.playing"], move || {
+            hits_cb.set(hits_cb.get() + 1);
+        });
+        assert_eq!(ids.len(), 3);
+
+        bus.set("media.title", "Song A");
+        bus.set("media.artist", "Artist A");
+        bus.set("media.playing", true);
+        assert_eq!(bus.pending_coalesced_count(), 1);
+        assert_eq!(hits.get(), 0);
+
+        assert_eq!(bus.flush_coalesced(), 1);
+        assert_eq!(hits.get(), 1);
+        assert_eq!(bus.pending_coalesced_count(), 0);
+
+        bus.unsubscribe_all(&ids);
+        assert_eq!(bus.subscriber_count(), 0);
     }
 
     #[test]
@@ -476,7 +637,6 @@ mod tests {
         assert_eq!(temp_hits.get(), 1);
         assert_eq!(hum_hits.get(), 1);
 
-        // Only humidity changes -> temp subscriber must NOT re-fire!
         map.insert("humidity".to_owned(), Value::Int(75));
         bus.set("source.weather", Value::Map(map));
         assert_eq!(temp_hits.get(), 1);
@@ -521,5 +681,33 @@ mod tests {
         assert!(reg.unregister("a.act"));
         assert!(!reg.has_action("a.act"));
         assert!(bus.actions().action_names().is_empty());
+    }
+
+    #[test]
+    fn unsubscribe_allows_reentrant_subscription_group_drop() {
+        let bus = StateBus::new();
+        let mut inner_group = SubscriptionGroup::new(bus.clone());
+        let inner_id = bus.subscribe("nested.key", |_| {});
+        inner_group.push(inner_id);
+
+        // Hold `inner_group` inside the outer callback so dropping the outer
+        // SubscriptionEntry triggers `SubscriptionGroup::drop()` -> `bus.unsubscribe()`.
+        let outer_id = bus.subscribe("outer.key", move |_| {
+            let _keep_alive = &inner_group;
+        });
+
+        assert_eq!(bus.subscriber_count(), 2);
+        assert!(bus.unsubscribe(outer_id));
+        assert_eq!(bus.subscriber_count(), 0);
+
+        // Also cover `unsubscribe_all` path.
+        let mut g2 = SubscriptionGroup::new(bus.clone());
+        g2.push(bus.subscribe("nested.two", |_| {}));
+        let outer2 = bus.subscribe("outer.two", move |_| {
+            let _keep_alive = &g2;
+        });
+        assert_eq!(bus.subscriber_count(), 2);
+        bus.unsubscribe_all(&[outer2]);
+        assert_eq!(bus.subscriber_count(), 0);
     }
 }

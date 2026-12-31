@@ -176,6 +176,7 @@ impl BluetoothController {
         });
     }
 
+    #[allow(dead_code)]
     pub fn set_discovery(&self, start: bool) {
         let (conn, adapter, powered) = {
             let guard = self.inner.borrow();
@@ -297,6 +298,7 @@ impl BluetoothController {
         });
     }
 
+    #[allow(dead_code)]
     pub fn remove_device(&self, device_path: String) {
         let (conn, adapter, on_error) = {
             let guard = self.inner.borrow();

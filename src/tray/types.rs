@@ -17,7 +17,7 @@ pub struct TrayItem {
     pub icon_theme_path: Option<String>,
     pub icon_pixmap: Option<TrayPixmap>,
     /// Resolved local filesystem path to an icon image (or cached PNG dumped from `icon_pixmap`
-    /// under `$XDG_RUNTIME_DIR/ashell-tray/`), ready for `<image src="{{ item.icon_path }}" />`.
+    /// under `$XDG_RUNTIME_DIR/shellie-tray/`), ready for `<image src="{{ item.icon_path }}" />`.
     pub icon_path: Option<String>,
     pub tooltip: String,
     pub menu_path: Option<String>,

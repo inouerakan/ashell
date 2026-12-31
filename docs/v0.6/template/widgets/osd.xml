@@ -1,0 +1,30 @@
+<!-- shellie-template: v0.6 -->
+<window xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:noNamespaceSchemaLocation="../shellie.xsd"
+        xmlns:class="urn:shellie:class"
+        xmlns:on="urn:shellie:on"
+        name="shellie-osd"
+        output="focused"
+        layer="overlay"
+        anchor="bottom"
+        margin-bottom="36"
+        exclusive="false"
+        keyboard="none"
+        visible="osd.visible"
+        anim-in="pop-origin"
+        anim-out="fade">
+  <box class="osd-pill"
+       class:mode-volume="osd.mode == 'volume'"
+       class:mode-brightness="osd.mode == 'brightness'"
+       class:mode-mic="osd.mode == 'mic'"
+       class:mode-muted="osd.mode == 'muted'"
+       spacing="10"
+       valign="center"
+       width="248">
+    <box class="osd-icon-chip" halign="center" valign="center" hexpand="false" vexpand="false">
+      <icon name="{{ osd.icon }}" size="16" hexpand="true" vexpand="true" halign="center" valign="center" />
+    </box>
+    <progress value="{{ osd.ratio }}" hexpand="true" valign="center" />
+    <label class="osd-value" text="{{ osd.label }}" width="34" halign="end" />
+  </box>
+</window>

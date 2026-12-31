@@ -10,6 +10,7 @@ use crate::engine::template::{ElementNode, SourceKind, TemplateNode};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandAuditKind {
     SourceExec,
+    SourceHighFreq,
     SourceStream,
     ShellSpawn,
 }
@@ -18,6 +19,7 @@ impl CommandAuditKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::SourceExec => "source:exec",
+            Self::SourceHighFreq => "source:exec:high-freq",
             Self::SourceStream => "source:exec-stream",
             Self::ShellSpawn => "shell.spawn",
         }
@@ -37,9 +39,21 @@ pub fn audit_preset_commands(bundle: &LoadedBundle) -> Vec<CommandAuditEntry> {
     let mut entries = Vec::new();
     for src in &bundle.sources {
         match &src.kind {
-            SourceKind::Exec { cmd, interval_secs } => entries.push(CommandAuditEntry {
-                kind: CommandAuditKind::SourceExec,
-                origin: format!("source '{}' (every {}s)", src.name, interval_secs),
+            SourceKind::Exec {
+                cmd,
+                interval_ms,
+                allow_high_freq,
+            } => entries.push(CommandAuditEntry {
+                kind: if *allow_high_freq {
+                    CommandAuditKind::SourceHighFreq
+                } else {
+                    CommandAuditKind::SourceExec
+                },
+                origin: if *allow_high_freq {
+                    format!("source '{}' (every {}ms, allow-high-freq!)", src.name, interval_ms)
+                } else {
+                    format!("source '{}' (every {}ms)", src.name, interval_ms)
+                },
                 command: cmd.clone(),
             }),
             SourceKind::ExecStream { cmd } => entries.push(CommandAuditEntry {
@@ -58,12 +72,17 @@ pub fn audit_preset_commands(bundle: &LoadedBundle) -> Vec<CommandAuditEntry> {
 fn audit_node(node: &TemplateNode, out: &mut Vec<CommandAuditEntry>) {
     match node {
         TemplateNode::Element(el) => audit_element(el, out),
-        TemplateNode::If { children, .. } | TemplateNode::For { children, .. } => {
+        TemplateNode::If { children, .. }
+        | TemplateNode::For { children, .. }
+        | TemplateNode::List { children, .. } => {
             for ch in children {
                 audit_node(ch, out);
             }
         }
-        TemplateNode::Source(_) | TemplateNode::Slot { .. } => {}
+        TemplateNode::Source(_)
+        | TemplateNode::Slot { .. }
+        | TemplateNode::State { .. }
+        | TemplateNode::Bind { .. } => {}
     }
 }
 
@@ -134,15 +153,15 @@ pub fn compute_preset_hash(preset_dir: Option<&Path>, bundle: &LoadedBundle) -> 
     format!("{hash:016x}")
 }
 
-/// Path to `~/.local/state/ashell/trusted_presets.json` (honoring `$XDG_STATE_HOME`).
+/// Path to `~/.local/state/shellie/trusted_presets.json` (honoring `$XDG_STATE_HOME`).
 pub fn trusted_presets_path() -> PathBuf {
     if let Some(xdg) = env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
-        return PathBuf::from(xdg).join("ashell/trusted_presets.json");
+        return PathBuf::from(xdg).join("shellie/trusted_presets.json");
     }
     if let Some(home) = env::var_os("HOME").filter(|v| !v.is_empty()) {
-        return PathBuf::from(home).join(".local/state/ashell/trusted_presets.json");
+        return PathBuf::from(home).join(".local/state/shellie/trusted_presets.json");
     }
-    std::env::temp_dir().join("ashell-trusted-presets.json")
+    std::env::temp_dir().join("shellie-trusted-presets.json")
 }
 
 pub fn load_trusted_map(path: &Path) -> BTreeMap<String, String> {
@@ -222,7 +241,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("ashell_trust_test_{nanos}"));
+        let dir = std::env::temp_dir().join(format!("shellie_trust_test_{nanos}"));
         let widgets = dir.join("widgets");
         fs::create_dir_all(&widgets).unwrap();
 

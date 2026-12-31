@@ -139,7 +139,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for SlidingIndicator {
-        const NAME: &'static str = "AshellSlidingIndicator";
+        const NAME: &'static str = "ShellieSlidingIndicator";
         type Type = super::SlidingIndicator;
         type ParentType = gtk4::Widget;
 
@@ -155,6 +155,7 @@ mod imp {
                 && let Some(id) = state.tick_id.take()
             {
                 id.remove();
+                crate::anim::shader::record_tick_stopped();
             }
             if let Some(child) = self.child.borrow_mut().take() {
                 child.unparent();
@@ -326,6 +327,7 @@ impl SlidingIndicator {
             if !enabled {
                 if let Some(id) = state.tick_id.take() {
                     id.remove();
+                    crate::anim::shader::record_tick_stopped();
                 }
                 state.visible = false;
             }
@@ -348,6 +350,7 @@ impl SlidingIndicator {
                 state.visible = false;
                 if let Some(id) = state.tick_id.take() {
                     id.remove();
+                    crate::anim::shader::record_tick_stopped();
                 }
             }
             self.queue_draw();
@@ -393,6 +396,7 @@ impl SlidingIndicator {
         if let Ok(mut state) = self.imp().state.try_borrow_mut() {
             if let Some(id) = state.tick_id.take() {
                 id.remove();
+                super::shader::record_tick_stopped();
             }
             state.initialized = false;
             state.visible = false;
@@ -457,6 +461,7 @@ impl SlidingIndicator {
                 if state.is_settled() {
                     state.tick_id = None;
                     state.last_frame_time_us = None;
+                    super::shader::record_tick_stopped();
                     true
                 } else {
                     false
@@ -474,6 +479,7 @@ impl SlidingIndicator {
 
         if let Ok(mut state) = self.imp().state.try_borrow_mut() {
             state.tick_id = Some(tick_id);
+            super::shader::record_tick_started();
         }
     }
 }

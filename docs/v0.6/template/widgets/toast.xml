@@ -1,0 +1,35 @@
+<!-- shellie-template: v0.6 -->
+<window xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:noNamespaceSchemaLocation="../shellie.xsd"
+        xmlns:class="urn:shellie:class"
+        xmlns:on="urn:shellie:on"
+        name="shellie-toast"
+        output="focused"
+        layer="overlay"
+        anchor="top right"
+        follow-bar="true"
+        bar-gap="10"
+        margin-right="12"
+        exclusive="false"
+        keyboard="none"
+        visible="notifications.toasts | len > 0"
+        anim-in="bar-auto"
+        anim-out="bar-auto">
+  <box orientation="vertical" spacing="8" width="340">
+    <for each="t in notifications.toasts" key="t.id">
+      <box orientation="vertical"
+           class="toast-card"
+           class:critical="t.urgency == 'critical'"
+           spacing="4">
+        <box spacing="8" valign="center">
+          <icon name="{{ t.icon | default('dialog-information-symbolic') }}" size="16" />
+          <label class="toast-title" text="{{ t.summary | truncate(36) }}" hexpand="true" halign="start" ellipsize="end" />
+          <button class="circle-btn toast-close" on:click="notifications.dismiss(t.id)">
+            <icon name="window-close-symbolic" size="12" />
+          </button>
+        </box>
+        <label if="t.body != ''" class="toast-body" text="{{ t.body | truncate(120) }}" wrap="true" halign="start" />
+      </box>
+    </for>
+  </box>
+</window>

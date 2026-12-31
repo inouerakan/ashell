@@ -25,6 +25,7 @@ pub enum PickerCommand {
 pub enum PickerEvent {
     FoldersLoaded {
         generation: u64,
+        #[allow(dead_code)]
         pictures_dir: Option<PathBuf>,
         folders: Vec<WallpaperFolder>,
     },
@@ -46,6 +47,7 @@ pub enum PickerEvent {
     },
 }
 
+#[derive(Clone)]
 pub struct WorkerHandle {
     pub cmd_tx: Sender<PickerCommand>,
     pub current_gen: Arc<AtomicU64>,
@@ -73,7 +75,7 @@ impl LazyWallpaperWorker {
                 );
             });
         if let Err(err) = result {
-            eprintln!("ashell: failed to spawn wallpaper worker: {err}");
+            eprintln!("shellie: failed to spawn wallpaper worker: {err}");
         }
     }
 }
@@ -212,7 +214,7 @@ fn run_worker(
                                 }
                             }
                             Err(err) => {
-                                eprintln!("ashell: {err}");
+                                eprintln!("shellie: {err}");
                             }
                         }
                     }
@@ -233,7 +235,7 @@ fn run_worker(
                             }
                         }
                         Err(message) => {
-                            eprintln!("ashell: gagal mengganti wallpaper: {message}");
+                            eprintln!("shellie: gagal mengganti wallpaper: {message}");
                             if report_error
                                 && ev_tx
                                     .send_blocking(PickerEvent::ApplyError { message })

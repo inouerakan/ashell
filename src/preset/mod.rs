@@ -16,103 +16,8 @@ use crate::engine::loader::{
     LoadedBundle, default_declarative_dirs, load_bundle_from_dirs, load_bundle_from_paths,
 };
 use crate::engine::template::parse_file;
-use crate::ui::overlay::OverlayId;
 
 pub use builtin::{BUILTIN_PRESET_NAME, scaffold_preset};
-
-/// Native v0.3 UI components replaced by an `override`-mode preset.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ReplacedComponents {
-    pub bar: bool,
-    pub osd: bool,
-    pub toasts: bool,
-    pub wallpaper: bool,
-    pub wifi: bool,
-    pub bluetooth: bool,
-    pub clipboard: bool,
-    pub screenshot: bool,
-    pub control_center: bool,
-    pub session: bool,
-    pub launcher: bool,
-    pub notifications: bool,
-}
-
-impl ReplacedComponents {
-    pub fn all() -> Self {
-        Self {
-            bar: true,
-            osd: true,
-            toasts: true,
-            wallpaper: true,
-            wifi: true,
-            bluetooth: true,
-            clipboard: true,
-            screenshot: true,
-            control_center: true,
-            session: true,
-            launcher: true,
-            notifications: true,
-        }
-    }
-
-    pub fn is_overlay_replaced(&self, id: OverlayId) -> bool {
-        match id {
-            OverlayId::Wallpaper => self.wallpaper,
-            OverlayId::Wifi => self.wifi,
-            OverlayId::Clipboard => self.clipboard,
-            OverlayId::Screenshot => self.screenshot,
-            OverlayId::ControlCenter => self.control_center,
-            OverlayId::Bluetooth => self.bluetooth,
-            OverlayId::Session => self.session,
-            OverlayId::Launcher => self.launcher,
-            OverlayId::Notifications => self.notifications,
-        }
-    }
-}
-
-/// Computes which native v0.3 components should be hidden/suppressed for a loaded preset.
-/// In [`PresetMode::Extend`] nothing is replaced; in [`PresetMode::Override`], entries from
-/// `manifest.replaces` apply and providing `widgets/bar.xml` automatically replaces `"bar"`.
-pub fn resolve_replaced_components(
-    manifest: &PresetManifest,
-    bundle: &LoadedBundle,
-    effective_mode: PresetMode,
-) -> ReplacedComponents {
-    if effective_mode == PresetMode::Extend {
-        return ReplacedComponents::default();
-    }
-
-    let mut replaced = ReplacedComponents::default();
-    for raw in &manifest.replaces {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "all" => return ReplacedComponents::all(),
-            "bar" => replaced.bar = true,
-            "osd" => replaced.osd = true,
-            "toast" | "toasts" => replaced.toasts = true,
-            "wallpaper" => replaced.wallpaper = true,
-            "wifi" => replaced.wifi = true,
-            "bluetooth" => replaced.bluetooth = true,
-            "clipboard" => replaced.clipboard = true,
-            "screenshot" => replaced.screenshot = true,
-            "control-center" | "control_center" => replaced.control_center = true,
-            "session" => replaced.session = true,
-            "launcher" => replaced.launcher = true,
-            "notifications" | "notification" => replaced.notifications = true,
-            _ => {}
-        }
-    }
-
-    let has_bar_xml = bundle.widget_files.iter().any(|p| {
-        p.file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.eq_ignore_ascii_case("bar.xml"))
-    });
-    if has_bar_xml {
-        replaced.bar = true;
-    }
-
-    replaced
-}
 
 /// Metadata manifest stored in `presets/<name>/preset.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,7 +28,7 @@ pub struct PresetManifest {
     pub version: String,
     pub author: String,
     pub description: String,
-    pub min_ashell_version: String,
+    pub min_shellie_version: String,
     pub mode: PresetMode,
     pub replaces: Vec<String>,
     pub entry_widgets: Vec<String>,
@@ -163,27 +68,27 @@ pub struct LoadedPreset {
     pub bundle: LoadedBundle,
 }
 
-/// Resolves `~/.config/ashell/presets` (honoring `$XDG_CONFIG_HOME`).
+/// Resolves `~/.config/shellie/presets` (honoring `$XDG_CONFIG_HOME`).
 pub fn presets_root_dir() -> PathBuf {
     if let Some(xdg) = env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
-        return PathBuf::from(xdg).join("ashell/presets");
+        return PathBuf::from(xdg).join("shellie/presets");
     }
     if let Some(home) = env::var_os("HOME").filter(|v| !v.is_empty()) {
-        return PathBuf::from(home).join(".config/ashell/presets");
+        return PathBuf::from(home).join(".config/shellie/presets");
     }
     PathBuf::from("./presets")
 }
 
-/// State file persisting the last selected preset (`~/.local/state/ashell/preset.txt`)
-/// so `ashell preset use <nama>` remembers the choice without rewriting the user's `config.json`.
+/// State file persisting the last selected preset (`~/.local/state/shellie/preset.txt`)
+/// so `shellie preset use <nama>` remembers the choice without rewriting the user's `config.json`.
 pub fn preset_state_path() -> PathBuf {
     if let Some(xdg) = env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
-        return PathBuf::from(xdg).join("ashell/preset.txt");
+        return PathBuf::from(xdg).join("shellie/preset.txt");
     }
     if let Some(home) = env::var_os("HOME").filter(|v| !v.is_empty()) {
-        return PathBuf::from(home).join(".local/state/ashell/preset.txt");
+        return PathBuf::from(home).join(".local/state/shellie/preset.txt");
     }
-    PathBuf::from("/tmp/ashell-preset.txt")
+    PathBuf::from("/tmp/shellie-preset.txt")
 }
 
 pub fn load_saved_preset_name() -> Option<String> {
@@ -203,7 +108,7 @@ pub fn save_preset_name(name: &str) -> Result<(), String> {
 }
 
 /// Determines the active preset name: explicit `config.json` `preset` takes precedence,
-/// then persisted state from `ashell preset use`, then built-in `pastel-bento`.
+/// then persisted state from `shellie preset use`, then built-in `pastel-bento`.
 pub fn resolve_active_preset_name(cfg: &Config) -> String {
     if let Some(ref explicit) = cfg.preset.name
         && let Ok(valid) = validate_preset_name(explicit)
@@ -235,12 +140,12 @@ pub fn check_min_version(min_ver: &str, current_ver: &str) -> Result<(), String>
         return Ok(());
     }
     let min = parse_semver(trimmed)
-        .ok_or_else(|| format!("min_ashell_version tidak valid: '{trimmed}'"))?;
+        .ok_or_else(|| format!("min_shellie_version tidak valid: '{trimmed}'"))?;
     let cur = parse_semver(current_ver)
-        .ok_or_else(|| format!("versi ashell saat ini tidak valid: '{current_ver}'"))?;
+        .ok_or_else(|| format!("versi shellie saat ini tidak valid: '{current_ver}'"))?;
     if cur < min {
         Err(format!(
-            "preset membutuhkan ashell >= {}.{}.{} (versi saat ini {}.{}.{})",
+            "preset membutuhkan shellie >= {}.{}.{} (versi saat ini {}.{}.{})",
             min.0, min.1, min.2, cur.0, cur.1, cur.2
         ))
     } else {
@@ -270,8 +175,8 @@ pub struct InstalledPresetSummary {
 }
 
 /// Clones a community preset repository (`--depth 1`) into a temp directory, validates
-/// `preset.json`, `min_ashell_version`, XML, CSS, and GLSL, and installs it cleanly into
-/// `~/.config/ashell/presets/<name>`.
+/// `preset.json`, `min_shellie_version`, XML, CSS, and GLSL, and installs it cleanly into
+/// `~/.config/shellie/presets/<name>`.
 pub fn install_preset_from_git(
     url: &str,
     custom_name: Option<&str>,
@@ -294,7 +199,7 @@ pub fn install_preset_from_git(
     let target = root.join(&name);
     if target.exists() {
         return Err(vec![format!(
-            "preset '{name}' sudah ada di {} (hapus dulu dengan `ashell preset remove {name}`)",
+            "preset '{name}' sudah ada di {} (hapus dulu dengan `shellie preset remove {name}`)",
             target.display()
         )]);
     }
@@ -302,7 +207,7 @@ pub fn install_preset_from_git(
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    let tmp_dir = env::temp_dir().join(format!("ashell_preset_install_{name}_{nanos}"));
+    let tmp_dir = env::temp_dir().join(format!("shellie_preset_install_{name}_{nanos}"));
 
     let output = Command::new("git")
         .args(["clone", "--depth", "1", "--", trimmed_url])
@@ -317,7 +222,7 @@ pub fn install_preset_from_git(
         return Err(vec![format!("git clone gagal: {}", stderr.trim())]);
     }
 
-    let virtual_root = env::temp_dir().join(format!("ashell_preset_stage_{nanos}"));
+    let virtual_root = env::temp_dir().join(format!("shellie_preset_stage_{nanos}"));
     let staged_dir = virtual_root.join(&name);
     if let Err(err) = fs::create_dir_all(&virtual_root) {
         let _ = fs::remove_dir_all(&tmp_dir);
@@ -581,7 +486,7 @@ pub fn load_preset_from(
         }
     };
 
-    if let Err(ver_err) = check_min_version(&manifest.min_ashell_version, env!("CARGO_PKG_VERSION"))
+    if let Err(ver_err) = check_min_version(&manifest.min_shellie_version, env!("CARGO_PKG_VERSION"))
     {
         errors.push(format!("{}: {ver_err}", manifest_path.display()));
     }
@@ -619,18 +524,9 @@ pub fn load_preset_from(
     };
     let style_path = preset_dir.join(style_rel);
     let style_css = if style_path.is_file() {
-        match fs::read_to_string(&style_path) {
-            Ok(css) => {
-                if let Err(css_err) = validate_css_syntax(&style_path, &css) {
-                    errors.push(css_err);
-                }
-                Some(css)
-            }
-            Err(err) => {
-                errors.push(format!("gagal membaca {}: {err}", style_path.display()));
-                None
-            }
-        }
+        let bundle = crate::ui::css::resolve_css_imports(&style_path);
+        errors.extend(bundle.errors);
+        Some(bundle.css)
     } else {
         None
     };
@@ -721,7 +617,7 @@ pub fn load_preset_from(
     })
 }
 
-/// Summary produced by `ashell validate [path]`.
+/// Summary produced by `shellie validate [path]`.
 #[derive(Debug, Clone, Default)]
 pub struct ValidationReport {
     pub checked_files: usize,
@@ -730,7 +626,148 @@ pub struct ValidationReport {
     pub shaders: usize,
     pub sources: usize,
     pub namespaces: Vec<String>,
+    pub warnings: Vec<String>,
     pub errors: Vec<String>,
+}
+
+/// Checks a validated [`LoadedBundle`] for performance and security lint rules
+/// (`PERF001..PERF005` and `SEC001`) defined in `SAFETY_FUSES.md`.
+pub fn audit_bundle_perf_warnings(bundle: &LoadedBundle, max_image_cache_px: i32) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let mut exec_source_count = 0usize;
+
+    for src in &bundle.sources {
+        if let crate::engine::template::SourceKind::Exec {
+            interval_ms,
+            allow_high_freq,
+            ..
+        } = &src.kind
+        {
+            exec_source_count += 1;
+            if *allow_high_freq {
+                warnings.push(format!(
+                    "[PERF002] {}: <source name=\"{}\"> memakai allow-high-freq=\"true\" (ditandai Trust Gate)",
+                    src.pos, src.name
+                ));
+            }
+            if *interval_ms < 5000 {
+                warnings.push(format!(
+                    "[PERF001] {}: <source name=\"{}\"> interval={}ms terlalu rapat; sarankan >= 5s atau exec-stream",
+                    src.pos, src.name, interval_ms
+                ));
+            }
+        }
+    }
+
+    if exec_source_count > 16 {
+        warnings.push(format!(
+            "[PERF005] ditemukan {exec_source_count} <source exec=...> aktif (mendekati batas source_max_active)"
+        ));
+    }
+
+    for node in &bundle.expanded_nodes {
+        audit_node_perf(node, max_image_cache_px, &mut warnings);
+    }
+
+    warnings
+}
+
+fn audit_node_perf(
+    node: &crate::engine::template::TemplateNode,
+    max_image_cache_px: i32,
+    out: &mut Vec<String>,
+) {
+    use crate::engine::template::TemplateNode;
+    match node {
+        TemplateNode::For {
+            key_expr,
+            children,
+            pos,
+            ..
+        } => {
+            if key_expr.is_none() {
+                out.push(format!(
+                    "[PERF004] {pos}: <for> tanpa key= berisiko rebuild ulang seluruh baris saat data berubah"
+                ));
+            }
+            for ch in children {
+                audit_node_perf(ch, max_image_cache_px, out);
+            }
+        }
+        TemplateNode::List { children, .. } | TemplateNode::If { children, .. } => {
+            for ch in children {
+                audit_node_perf(ch, max_image_cache_px, out);
+            }
+        }
+        TemplateNode::Element(el) => {
+            if el.tag == "image"
+                && el.static_attr("width").is_none()
+                && el.static_attr("height").is_none()
+            {
+                out.push(format!(
+                    "[PERF003] {}: <image> tanpa width/height akan di-downsample otomatis maksimal {max_image_cache_px}px",
+                    el.pos
+                ));
+            }
+            if el.tag == "entry"
+                && matches!(el.static_attr("password"), Some("true" | "1" | "yes"))
+            {
+                let safe_submit = el.events.iter().any(|(ev, expr)| {
+                    ev == "submit" && expr.referenced_keys().iter().any(|k| k == "$value")
+                });
+                if !safe_submit {
+                    out.push(format!(
+                        "[SEC001] {}: <entry password=\"true\"> pastikan on:submit meneruskan $value langsung ke aksi Rust",
+                        el.pos
+                    ));
+                }
+            }
+            for ch in &el.children {
+                audit_node_perf(ch, max_image_cache_px, out);
+            }
+        }
+        TemplateNode::Source(_)
+        | TemplateNode::Slot { .. }
+        | TemplateNode::State { .. }
+        | TemplateNode::Bind { .. } => {}
+    }
+}
+
+/// Detects large constant `for` loops in GLSL shaders (`PERF006`) that can drop FPS on iGPUs.
+pub fn audit_glsl_perf_warnings(label: &str, src: &str) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let mut for_count = 0usize;
+    let mut large_bound = false;
+    for line in src.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("//") {
+            continue;
+        }
+        if trimmed.contains("for") && trimmed.contains('(') && trimmed.contains(';') {
+            for_count += 1;
+            if let Some(bound) = extract_for_loop_bound(trimmed)
+                && bound >= 16
+            {
+                large_bound = true;
+            }
+        }
+    }
+    if large_bound || for_count >= 2 {
+        warnings.push(format!(
+            "[PERF006] {label}: terdeteksi loop konstan besar/bersarang di shader; berisiko drop FPS di iGPU"
+        ));
+    }
+    warnings
+}
+
+fn extract_for_loop_bound(line: &str) -> Option<i64> {
+    let (_, after_cmp) = line.split_once('<')?;
+    let trimmed = after_cmp.trim_start_matches('=').trim();
+    let digits: String = trimmed
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    digits.parse::<i64>().ok()
 }
 
 /// Validates a preset directory, arbitrary directory, single file (`.xml`, `.json`, `.css`,
@@ -741,6 +778,12 @@ pub fn validate_target(path: Option<&Path>) -> ValidationReport {
             let cfg = Config::load();
             let active = resolve_active_preset_name(&cfg);
             let mut report = ValidationReport::default();
+            if let Some(cfg_path) = crate::config::resolve_config_path()
+                && let Ok(raw) = fs::read_to_string(&cfg_path)
+                && let Ok(cfg_rep) = Config::parse_with_warnings(&raw)
+            {
+                report.warnings.extend(cfg_rep.warnings);
+            }
             match load_preset(&active) {
                 Ok(loaded) => {
                     report.components = loaded.bundle.component_count;
@@ -748,13 +791,23 @@ pub fn validate_target(path: Option<&Path>) -> ValidationReport {
                     report.sources = loaded.bundle.sources.len();
                     report.checked_files = report.widgets + report.components;
                     let mut ns: Vec<String> =
-                        loaded.bundle.service_plan.namespaces.into_iter().collect();
+                        loaded.bundle.service_plan.namespaces.iter().cloned().collect();
                     ns.sort();
                     report.namespaces = ns;
+                    report
+                        .warnings
+                        .extend(audit_bundle_perf_warnings(&loaded.bundle, cfg.image_max_cache_px));
                     if let Some(sdir) = loaded.shader_dir {
                         let glsls = collect_files_with_ext(&sdir, "glsl");
                         report.shaders = glsls.len();
                         report.checked_files += glsls.len();
+                        for g in glsls {
+                            if let Ok(src) = fs::read_to_string(&g) {
+                                report
+                                    .warnings
+                                    .extend(audit_glsl_perf_warnings(&g.display().to_string(), &src));
+                            }
+                        }
                     }
                 }
                 Err(errs) => {
@@ -790,6 +843,18 @@ fn validate_single_file(path: &Path) -> ValidationReport {
                 Ok(pf) => {
                     report.components = pf.components.len();
                     report.widgets = usize::from(!pf.nodes.is_empty());
+                    let mut sources = Vec::new();
+                    for n in &pf.nodes {
+                        if let crate::engine::template::TemplateNode::Source(s) = n {
+                            sources.push(s.clone());
+                        }
+                    }
+                    let bundle = LoadedBundle {
+                        expanded_nodes: pf.nodes,
+                        sources,
+                        ..LoadedBundle::default()
+                    };
+                    report.warnings.extend(audit_bundle_perf_warnings(&bundle, 512));
                 }
                 Err(err) => report.errors.push(err.to_string()),
             },
@@ -805,8 +870,10 @@ fn validate_single_file(path: &Path) -> ValidationReport {
                     "animations.json" => serde_json::from_str::<AnimationsConfig>(&raw)
                         .map(|_| ())
                         .map_err(|e| format!("{label}: {e}")),
-                    "config.json" | "config.example.json" => serde_json::from_str::<Config>(&raw)
-                        .map(|_| ())
+                    "config.json" | "config.example.json" => Config::parse_with_warnings(&raw)
+                        .map(|rep| {
+                            report.warnings.extend(rep.warnings);
+                        })
                         .map_err(|e| format!("{label}: {e}")),
                     _ => serde_json::from_str::<serde_json::Value>(&raw)
                         .map(|_| ())
@@ -818,18 +885,16 @@ fn validate_single_file(path: &Path) -> ValidationReport {
             }
             Err(err) => report.errors.push(format!("gagal membaca {label}: {err}")),
         },
-        "css" => match fs::read_to_string(path) {
-            Ok(css) => {
-                if let Err(err) = validate_css_syntax(path, &css) {
-                    report.errors.push(err);
-                }
-            }
-            Err(err) => report.errors.push(format!("gagal membaca {label}: {err}")),
-        },
+        "css" => {
+            let bundle = crate::ui::css::resolve_css_imports(path);
+            report.errors.extend(bundle.errors);
+        }
         "glsl" => {
             report.shaders = 1;
             if let Err(err) = validate_glsl_file(path) {
                 report.errors.push(err);
+            } else if let Ok(src) = fs::read_to_string(path) {
+                report.warnings.extend(audit_glsl_perf_warnings(&label, &src));
             }
         }
         _ => {
@@ -881,6 +946,7 @@ fn validate_directory(dir: &Path) -> ValidationReport {
             report.components += sub.components;
             report.widgets += sub.widgets;
             report.shaders += sub.shaders;
+            report.warnings.extend(sub.warnings);
             report.errors.extend(sub.errors);
         }
     }
@@ -1013,7 +1079,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("ashell_preset_test_{tag}_{nanos}"));
+        let dir = std::env::temp_dir().join(format!("shellie_preset_test_{tag}_{nanos}"));
         fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -1128,42 +1194,6 @@ mod tests {
     }
 
     #[test]
-    fn resolves_replaced_components_for_extend_override_and_bar_xml() {
-        let manifest = PresetManifest {
-            mode: PresetMode::Override,
-            replaces: vec!["osd".to_owned(), "control-center".to_owned()],
-            ..PresetManifest::default()
-        };
-        let bundle_with_bar = LoadedBundle {
-            widget_files: vec![PathBuf::from("/tmp/presets/vert/widgets/bar.xml")],
-            ..LoadedBundle::default()
-        };
-
-        // Extend mode never replaces native components.
-        let ext = resolve_replaced_components(&manifest, &bundle_with_bar, PresetMode::Extend);
-        assert_eq!(ext, ReplacedComponents::default());
-
-        // Override mode honors `replaces` and auto-replaces `bar` when `bar.xml` is provided.
-        let ovr = resolve_replaced_components(&manifest, &bundle_with_bar, PresetMode::Override);
-        assert!(ovr.bar);
-        assert!(ovr.osd);
-        assert!(ovr.control_center);
-        assert!(!ovr.wifi);
-        assert!(!ovr.toasts);
-
-        // `"all"` replaces every native component.
-        let all_manifest = PresetManifest {
-            mode: PresetMode::Override,
-            replaces: vec!["all".to_owned()],
-            ..PresetManifest::default()
-        };
-        assert_eq!(
-            resolve_replaced_components(&all_manifest, &LoadedBundle::default(), PresetMode::Override),
-            ReplacedComponents::all()
-        );
-    }
-
-    #[test]
     fn config_preset_mode_override_takes_precedence_over_manifest_mode() {
         let cfg_without_mode = Config::from_json_str(r#"{"preset": "vertical"}"#).unwrap();
         assert_eq!(
@@ -1183,7 +1213,7 @@ mod tests {
     }
 
     #[test]
-    fn checks_semver_min_ashell_version_and_url_derivation() {
+    fn checks_semver_min_shellie_version_and_url_derivation() {
         assert_eq!(parse_semver("0.4.0"), Some((0, 4, 0)));
         assert_eq!(parse_semver("v1.2.3-beta"), Some((1, 2, 3)));
         assert_eq!(parse_semver("1.5"), Some((1, 5, 0)));
@@ -1205,17 +1235,53 @@ mod tests {
     }
 
     #[test]
-    fn rejects_preset_requiring_newer_ashell_version() {
+    fn rejects_preset_requiring_newer_shellie_version() {
         let root = temp_root("semver_reject");
         let pdir = root.join("future-preset");
         fs::create_dir_all(&pdir).unwrap();
         fs::write(
             pdir.join("preset.json"),
-            r#"{"name":"future-preset","min_ashell_version":"99.0.0"}"#,
+            r#"{"name":"future-preset","min_shellie_version":"99.0.0"}"#,
         )
         .unwrap();
         let errs = load_preset_from("future-preset", &root, &[], &[]).unwrap_err();
         assert!(errs.iter().any(|e| e.contains("99.0.0")));
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn perf_and_sec_validator_emits_expected_codes() {
+        let xml = r#"
+<source name="fast" exec="echo 1" interval="500ms" allow-high-freq="true" />
+<window name="test">
+  <image src="/tmp/a.png" />
+  <for each="x in items"><label text="{{ x }}" /></for>
+  <entry password="true" on:submit="wifi.connect('net')" />
+</window>
+"#;
+        let pf = parse_file("lint.xml", xml).unwrap();
+        let mut sources = Vec::new();
+        for n in &pf.nodes {
+            if let crate::engine::template::TemplateNode::Source(s) = n {
+                sources.push(s.clone());
+            }
+        }
+        let bundle = LoadedBundle {
+            expanded_nodes: pf.nodes,
+            sources,
+            ..LoadedBundle::default()
+        };
+        let warns = audit_bundle_perf_warnings(&bundle, 512);
+        assert!(warns.iter().any(|w| w.contains("PERF001")), "{warns:?}");
+        assert!(warns.iter().any(|w| w.contains("PERF002")), "{warns:?}");
+        assert!(warns.iter().any(|w| w.contains("PERF003")), "{warns:?}");
+        assert!(warns.iter().any(|w| w.contains("PERF004")), "{warns:?}");
+        assert!(warns.iter().any(|w| w.contains("SEC001")), "{warns:?}");
+
+        let glsl_warns = audit_glsl_perf_warnings(
+            "heavy.glsl",
+            "vec4 transition_color(vec2 uv) { for (int i = 0; i < 64; i++) {} return vec4(1.0); }",
+        );
+        assert!(glsl_warns.iter().any(|w| w.contains("PERF006")));
     }
 }

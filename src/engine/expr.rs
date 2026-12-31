@@ -2,9 +2,18 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::rc::Rc;
 
 use super::state_bus::StateBus;
 use super::value::Value;
+
+/// Per-window scalar state backend backing `state.<name>`, `state.set(...)`, and `state.toggle(...)`
+/// without polluting the global [`StateBus`].
+pub trait LocalStateBackend {
+    fn get(&self, name: &str) -> Value;
+    fn set(&self, name: &str, value: Value) -> Result<(), String>;
+    fn toggle(&self, name: &str) -> Result<(), String>;
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExprError {
@@ -77,6 +86,8 @@ pub enum Expr {
     Path(String),
     /// Local event value `$value` (optionally with nested fields like `$value.id`).
     EventValue(Vec<String>),
+    /// Per-monitor output identifier `$output` (defaults to `""` until multi-output binding lands).
+    Output,
     Unary {
         op: UnaryOp,
         expr: Box<Expr>,
@@ -102,11 +113,22 @@ pub enum Expr {
 }
 
 /// Local variable scope passed during evaluation (e.g. `<for each="ws in ...">` items,
-/// `<component>` props, and `$value` for `on:change` / `on:submit`).
-#[derive(Debug, Clone, Default)]
+/// `<component>` props, `$output`, `<state>`, and `$value` for `on:change` / `on:submit`).
+#[derive(Clone, Default)]
 pub struct EvalScope {
     locals: HashMap<String, Value>,
     event_value: Option<Value>,
+    local_state: Option<Rc<dyn LocalStateBackend>>,
+}
+
+impl fmt::Debug for EvalScope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EvalScope")
+            .field("locals", &self.locals)
+            .field("event_value", &self.event_value)
+            .field("has_local_state", &self.local_state.is_some())
+            .finish()
+    }
 }
 
 impl EvalScope {
@@ -124,6 +146,11 @@ impl EvalScope {
         self
     }
 
+    pub fn with_local_state(mut self, state: Rc<dyn LocalStateBackend>) -> Self {
+        self.local_state = Some(state);
+        self
+    }
+
     pub fn set_local(&mut self, name: impl Into<String>, val: impl Into<Value>) {
         self.locals.insert(name.into(), val.into());
     }
@@ -132,7 +159,16 @@ impl EvalScope {
         self.event_value = Some(val.into());
     }
 
+    pub fn set_local_state(&mut self, state: Option<Rc<dyn LocalStateBackend>>) {
+        self.local_state = state;
+    }
+
     fn resolve_path(&self, path: &str, bus: &StateBus) -> Value {
+        if let Some(state_key) = path.strip_prefix("state.")
+            && let Some(ref ls) = self.local_state
+        {
+            return ls.get(state_key);
+        }
         if let Some(v) = self.locals.get(path) {
             return v.clone();
         }
@@ -161,7 +197,7 @@ impl Expr {
     pub fn parse(input: &str) -> Result<Self, ExprError> {
         let tokens = tokenize(input)?;
         let mut parser = Parser { tokens, pos: 0 };
-        let expr = parser.parse_pipe()?;
+        let expr = parser.parse_ternary()?;
         if let Some(tok) = parser.peek() {
             return Err(ExprError::at(
                 tok.pos,
@@ -204,7 +240,7 @@ impl Expr {
     /// (used by the preset security audit gate for `shell.spawn(...)`).
     pub fn collect_call_args(&self, target_name: &str, out: &mut Vec<String>) {
         match self {
-            Self::Literal(_) | Self::Path(_) | Self::EventValue(_) => {}
+            Self::Literal(_) | Self::Path(_) | Self::EventValue(_) | Self::Output => {}
             Self::Unary { expr, .. } => expr.collect_call_args(target_name, out),
             Self::Binary { left, right, .. } => {
                 left.collect_call_args(target_name, out);
@@ -250,7 +286,7 @@ impl Expr {
 
     fn collect_action_namespaces(&self, out: &mut HashSet<String>) {
         match self {
-            Self::Literal(_) | Self::Path(_) | Self::EventValue(_) => {}
+            Self::Literal(_) | Self::Path(_) | Self::EventValue(_) | Self::Output => {}
             Self::Unary { expr, .. } => expr.collect_action_namespaces(out),
             Self::Binary { left, right, .. } => {
                 left.collect_action_namespaces(out);
@@ -289,7 +325,7 @@ impl Expr {
             return self.clone();
         }
         match self {
-            Self::Literal(_) | Self::EventValue(_) => self.clone(),
+            Self::Literal(_) | Self::EventValue(_) | Self::Output => self.clone(),
             Self::Path(path) => {
                 if let Some(replacement) = props.get(path) {
                     return replacement.clone();
@@ -335,7 +371,7 @@ impl Expr {
 
     fn collect_keys(&self, out: &mut HashSet<String>) {
         match self {
-            Self::Literal(_) | Self::EventValue(_) => {}
+            Self::Literal(_) | Self::EventValue(_) | Self::Output => {}
             Self::Path(p) => {
                 out.insert(p.clone());
             }
@@ -389,6 +425,11 @@ impl Expr {
             Self::Literal(v) => Ok(v.clone()),
             Self::Path(path) => Ok(scope.resolve_path(path, bus)),
             Self::EventValue(fields) => Ok(scope.resolve_event_value(fields)),
+            Self::Output => Ok(scope
+                .locals
+                .get("$output")
+                .cloned()
+                .unwrap_or_else(|| Value::String(String::new()))),
             Self::Unary { op, expr } => {
                 let val = expr.eval_internal(bus, scope, allow_actions)?;
                 eval_unary(*op, val)
@@ -444,6 +485,33 @@ impl Expr {
                 let mut eval_args = Vec::with_capacity(args.len());
                 for a in args {
                     eval_args.push(a.eval_internal(bus, scope, false)?);
+                }
+                if name == "state.set"
+                    && let Some(ref ls) = scope.local_state
+                {
+                    let key = eval_args
+                        .first()
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| {
+                            ExprError::runtime("state.set membutuhkan nama state (string)")
+                        })?;
+                    let val = eval_args.get(1).cloned().unwrap_or(Value::Null);
+                    ls.set(key, val).map_err(ExprError::runtime)?;
+                    return Ok(Value::Null);
+                }
+                if name == "state.toggle"
+                    && let Some(ref ls) = scope.local_state
+                {
+                    let key = eval_args
+                        .first()
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| {
+                            ExprError::runtime("state.toggle membutuhkan nama state (string)")
+                        })?;
+                    ls.toggle(key).map_err(ExprError::runtime)?;
+                    return Ok(Value::Null);
                 }
                 bus.dispatch(name, &eval_args)
                     .map_err(ExprError::runtime)?;
@@ -796,6 +864,7 @@ enum TokenKind {
     Null,
     Ident(String),
     DollarValue,
+    DollarOutput,
     LParen,
     RParen,
     Comma,
@@ -829,6 +898,7 @@ impl TokenKind {
             Self::Null => "null".to_owned(),
             Self::Ident(id) => id.clone(),
             Self::DollarValue => "$value".to_owned(),
+            Self::DollarOutput => "$output".to_owned(),
             Self::LParen => "(".to_owned(),
             Self::RParen => ")".to_owned(),
             Self::Comma => ",".to_owned(),
@@ -1013,13 +1083,17 @@ fn tokenize(input: &str) -> Result<Vec<Token>, ExprError> {
                     i += 1;
                 }
                 let name = &input[id_start..i];
-                if name == "value" {
-                    tokens.push(Token { kind: TokenKind::DollarValue, pos: start });
-                } else {
-                    return Err(ExprError::at(
-                        start,
-                        format!("variabel spesial '${name}' tidak dikenal (hanya '$value')"),
-                    ));
+                match name {
+                    "value" => tokens.push(Token { kind: TokenKind::DollarValue, pos: start }),
+                    "output" => tokens.push(Token { kind: TokenKind::DollarOutput, pos: start }),
+                    _ => {
+                        return Err(ExprError::at(
+                            start,
+                            format!(
+                                "variabel spesial '${name}' tidak dikenal (hanya '$value' atau '$output')"
+                            ),
+                        ));
+                    }
                 }
             }
             b'0'..=b'9' => {
@@ -1120,40 +1194,11 @@ impl Parser {
         }
     }
 
-    // pipe := ternary ( '|' ident ( '(' arg_list? ')' )? )*
-    fn parse_pipe(&mut self) -> Result<Expr, ExprError> {
-        let mut expr = self.parse_ternary()?;
-        while self.matches(&TokenKind::Pipe) {
-            let tok = self.bump().ok_or_else(|| {
-                ExprError::at(
-                    self.tokens.last().map_or(0, |t| t.pos + 1),
-                    "diharapkan nama formatter setelah '|'",
-                )
-            })?;
-            let TokenKind::Ident(name) = tok.kind else {
-                return Err(ExprError::at(
-                    tok.pos,
-                    format!("diharapkan nama formatter setelah '|', bukan '{}'", tok.kind.describe()),
-                ));
-            };
-            let args = if self.matches(&TokenKind::LParen) {
-                self.parse_arg_list()?
-            } else {
-                Vec::new()
-            };
-            expr = Expr::Pipe {
-                input: Box::new(expr),
-                pipe: PipeCall { name, args },
-            };
-        }
-        Ok(expr)
-    }
-
-    // ternary := or ( '?' pipe ':' ternary )?
+    // ternary := or ( '?' ternary ':' ternary )?
     fn parse_ternary(&mut self) -> Result<Expr, ExprError> {
         let cond = self.parse_or()?;
         if self.matches(&TokenKind::Question) {
-            let then_branch = self.parse_pipe()?;
+            let then_branch = self.parse_ternary()?;
             self.expect(&TokenKind::Colon, "diharapkan ':' pada operator ternary")?;
             let else_branch = self.parse_ternary()?;
             Ok(Expr::Ternary {
@@ -1213,7 +1258,7 @@ impl Parser {
     }
 
     fn parse_comparison(&mut self) -> Result<Expr, ExprError> {
-        let mut left = self.parse_additive()?;
+        let mut left = self.parse_pipe()?;
         loop {
             let op = if self.matches(&TokenKind::Lt) {
                 BinaryOp::Lt
@@ -1226,7 +1271,7 @@ impl Parser {
             } else {
                 break;
             };
-            let right = self.parse_additive()?;
+            let right = self.parse_pipe()?;
             left = Expr::Binary {
                 op,
                 left: Box::new(left),
@@ -1234,6 +1279,36 @@ impl Parser {
             };
         }
         Ok(left)
+    }
+
+    // pipe := additive ( '|' ident ( '(' arg_list? ')' )? )*
+    // Binds tighter than comparisons/equality/logical operators so `items | len > 0` works directly.
+    fn parse_pipe(&mut self) -> Result<Expr, ExprError> {
+        let mut expr = self.parse_additive()?;
+        while self.matches(&TokenKind::Pipe) {
+            let tok = self.bump().ok_or_else(|| {
+                ExprError::at(
+                    self.tokens.last().map_or(0, |t| t.pos + 1),
+                    "diharapkan nama formatter setelah '|'",
+                )
+            })?;
+            let TokenKind::Ident(name) = tok.kind else {
+                return Err(ExprError::at(
+                    tok.pos,
+                    format!("diharapkan nama formatter setelah '|', bukan '{}'", tok.kind.describe()),
+                ));
+            };
+            let args = if self.matches(&TokenKind::LParen) {
+                self.parse_arg_list()?
+            } else {
+                Vec::new()
+            };
+            expr = Expr::Pipe {
+                input: Box::new(expr),
+                pipe: PipeCall { name, args },
+            };
+        }
+        Ok(expr)
     }
 
     fn parse_additive(&mut self) -> Result<Expr, ExprError> {
@@ -1315,10 +1390,11 @@ impl Parser {
             TokenKind::Bool(b) => Ok(Expr::Literal(Value::Bool(b))),
             TokenKind::Null => Ok(Expr::Literal(Value::Null)),
             TokenKind::LParen => {
-                let inner = self.parse_pipe()?;
+                let inner = self.parse_ternary()?;
                 self.expect(&TokenKind::RParen, "diharapkan ')' penutup")?;
                 Ok(inner)
             }
+            TokenKind::DollarOutput => Ok(Expr::Output),
             TokenKind::DollarValue => {
                 let mut fields = Vec::new();
                 while self.matches(&TokenKind::Dot) {
@@ -1370,7 +1446,7 @@ impl Parser {
             return Ok(args);
         }
         loop {
-            args.push(self.parse_pipe()?);
+            args.push(self.parse_ternary()?);
             if self.matches(&TokenKind::Comma) {
                 continue;
             }
@@ -1473,8 +1549,8 @@ mod tests {
             Value::Int(100)
         );
         assert_eq!(
-            Expr::parse("'  Ashell  ' | trim | upper").unwrap().eval(&bus, &scope).unwrap(),
-            Value::from("ASHELL")
+            Expr::parse("'  Shellie  ' | trim | upper").unwrap().eval(&bus, &scope).unwrap(),
+            Value::from("SHELLIE")
         );
         assert_eq!(
             Expr::parse("'HELLO' | lower | len").unwrap().eval(&bus, &scope).unwrap(),
@@ -1597,5 +1673,41 @@ mod tests {
             assert!(Expr::parse(bad).is_err(), "expected syntax error for {bad:?}");
         }
         assert!(TemplateString::parse("hello {{ unclosed").is_err());
+    }
+
+    #[test]
+    fn supports_pipe_precedence_before_comparisons_and_dollar_output() {
+        let bus = StateBus::new();
+        bus.set("clipboard.items", Value::List(vec![Value::from("a"), Value::from("b")]));
+        bus.set("launcher.results", Value::List(Vec::new()));
+
+        let scope = EvalScope::empty();
+        assert_eq!(
+            Expr::parse("clipboard.items | len > 0").unwrap().eval(&bus, &scope).unwrap(),
+            Value::Bool(true)
+        );
+        assert_eq!(
+            Expr::parse("launcher.results | len == 0").unwrap().eval(&bus, &scope).unwrap(),
+            Value::Bool(true)
+        );
+        assert_eq!(
+            Expr::parse("launcher.results | len == 0 && clipboard.items | len >= 2")
+                .unwrap()
+                .eval(&bus, &scope)
+                .unwrap(),
+            Value::Bool(true)
+        );
+
+        let out_expr = Expr::parse("overlay.toggle('wallpaper', $output)").unwrap();
+        assert!(out_expr.referenced_keys().is_empty());
+        assert_eq!(
+            Expr::parse("$output").unwrap().eval(&bus, &scope).unwrap(),
+            Value::from("")
+        );
+        let scoped = EvalScope::empty().with_local("$output", "eDP-1");
+        assert_eq!(
+            Expr::parse("$output").unwrap().eval(&bus, &scoped).unwrap(),
+            Value::from("eDP-1")
+        );
     }
 }

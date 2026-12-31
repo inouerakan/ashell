@@ -17,11 +17,11 @@ use crate::notifications::{Notification, NotificationDaemon};
 use crate::power::{BatteryState, PowerController, PowerProfileState};
 use crate::services::ServiceKind;
 use crate::tray::{TrayHost, TrayItem};
-use crate::ui::clock::ClockSnapshot;
-use crate::ui::control_center::volume_icon_name;
-use crate::ui::osd::{OsdKind, OsdWindow};
+use crate::ui::{
+    ClockSnapshot, OsdController, OsdKind, run_lock_command, volume_icon_name,
+    wifi_signal_icon_name, wifi_status_icon_name,
+};
 use crate::ui::overlay::{OverlayCoordinator, OverlayId};
-use crate::ui::wifi_panel::status_icon_name;
 use crate::wifi::{WifiCommand, WifiHandle, WifiNetwork, WifiStatus};
 
 use super::state_bus::StateBus;
@@ -34,6 +34,12 @@ pub fn publish_defaults(bus: &StateBus) {
     bus.set("shell.preset", "pastel-bento");
     bus.set("shell.preset_trusted", true);
     bus.set("overlay.active", "");
+    bus.set("overlay.target_output", "");
+    bus.set("theme.is_dark", false);
+    bus.set("bar.edge", "top");
+    bus.set("bar.size", 34i64);
+    bus.set("niri.focused_output", "");
+    publish_osd(bus, false, "audio-volume-high-symbolic", 0.0, "0%", "volume");
 
     bus.set("niri.workspaces", Value::List(Vec::new()));
     bus.set("niri.active_window", empty_window_map());
@@ -49,11 +55,14 @@ pub fn publish_defaults(bus: &StateBus) {
     publish_brightness(bus, &BrightnessState::default());
     publish_wifi_status(bus, &WifiStatus::default());
     bus.set("wifi.networks", Value::List(Vec::new()));
+    bus.set("wifi.connecting_ssid", "");
+    bus.set("wifi.error", "");
     publish_bluetooth(bus, &BluetoothState::default());
     publish_battery(bus, &BatteryState::default());
     publish_power_profiles(bus, &PowerProfileState::default());
     publish_media(bus, &MediaState::default());
     publish_notifications(bus, 0, false, &[]);
+    publish_toasts(bus, &[]);
     publish_tray(bus, &[]);
     publish_config(bus, &Config::default());
 }
@@ -198,6 +207,12 @@ impl NiriBusTracker {
     fn publish_workspaces(&self, bus: &StateBus) {
         let mut sorted = self.workspaces.clone();
         sorted.sort_by(|a, b| a.output.cmp(&b.output).then_with(|| a.idx.cmp(&b.idx)));
+        let focused_out = sorted
+            .iter()
+            .find(|w| w.is_focused)
+            .and_then(|w| w.output.as_deref())
+            .unwrap_or("")
+            .to_owned();
         let list = sorted
             .into_iter()
             .map(|ws| {
@@ -212,6 +227,7 @@ impl NiriBusTracker {
                 Value::Map(m)
             })
             .collect();
+        bus.set("niri.focused_output", focused_out);
         bus.set("niri.workspaces", Value::List(list));
     }
 
@@ -256,6 +272,60 @@ pub fn publish_clock(bus: &StateBus, snap: &ClockSnapshot) {
 
 pub fn publish_overlay(bus: &StateBus, active: Option<OverlayId>) {
     bus.set("overlay.active", active.map_or("", OverlayId::as_str));
+}
+
+#[allow(dead_code)]
+pub fn publish_bar_geometry(bus: &StateBus, edge: &str, size: i32) {
+    bus.set("bar.edge", edge);
+    bus.set("bar.size", i64::from(size.max(0)));
+}
+
+pub fn publish_bar_geometry_for_output(bus: &StateBus, output: &str, edge: &str, size: i32) {
+    let clamped = i64::from(size.max(0));
+    if !output.is_empty() {
+        bus.set(format!("bar.by_output.{output}.edge"), edge);
+        bus.set(format!("bar.by_output.{output}.size"), clamped);
+    }
+    if output.is_empty() || bus.get("niri.focused_output").to_display_string() == output || bus.get("niri.focused_output").to_display_string().is_empty() {
+        bus.set("bar.edge", edge);
+        bus.set("bar.size", clamped);
+    }
+}
+
+pub fn clear_bar_geometry_for_output(bus: &StateBus, output: &str) {
+    if !output.is_empty() {
+        bus.set(format!("bar.by_output.{output}.edge"), "none");
+        bus.set(format!("bar.by_output.{output}.size"), 0i64);
+    }
+}
+
+pub fn publish_osd(bus: &StateBus, visible: bool, icon: &str, ratio: f64, label: &str, mode: &str) {
+    bus.set("osd.visible", visible);
+    bus.set("osd.icon", icon);
+    bus.set("osd.ratio", ratio.clamp(0.0, 1.0));
+    bus.set("osd.label", label);
+    bus.set("osd.mode", mode);
+}
+
+pub fn publish_toasts(bus: &StateBus, toasts: &[Notification]) {
+    let list = toasts
+        .iter()
+        .map(|n| {
+            let mut m = BTreeMap::new();
+            let urgency = match n.urgency {
+                2 => "critical",
+                0 => "low",
+                _ => "normal",
+            };
+            m.insert("id".to_owned(), Value::from(n.id));
+            m.insert("icon".to_owned(), Value::from(n.app_icon.as_str()));
+            m.insert("summary".to_owned(), Value::from(n.summary.as_str()));
+            m.insert("body".to_owned(), Value::from(n.body.as_str()));
+            m.insert("urgency".to_owned(), Value::from(urgency));
+            Value::Map(m)
+        })
+        .collect();
+    bus.set("notifications.toasts", Value::List(list));
 }
 
 pub fn publish_audio(bus: &StateBus, state: &AudioState) {
@@ -309,7 +379,7 @@ pub fn publish_wifi_status(bus: &StateBus, status: &WifiStatus) {
     bus.set("wifi.signal", status.signal.unwrap_or(0));
     bus.set("wifi.security", status.security.as_deref().unwrap_or(""));
     bus.set("wifi.device", status.device.as_deref().unwrap_or(""));
-    bus.set("wifi.icon", status_icon_name(status));
+    bus.set("wifi.icon", wifi_status_icon_name(status));
 }
 
 pub fn publish_wifi_networks(bus: &StateBus, networks: &[WifiNetwork]) {
@@ -323,6 +393,7 @@ pub fn publish_wifi_networks(bus: &StateBus, networks: &[WifiNetwork]) {
             m.insert("in_use".to_owned(), Value::Bool(n.in_use));
             m.insert("saved".to_owned(), Value::Bool(n.saved));
             m.insert("secured".to_owned(), Value::Bool(n.is_secured()));
+            m.insert("icon".to_owned(), Value::from(wifi_signal_icon_name(n.signal)));
             Value::Map(m)
         })
         .collect();
@@ -435,8 +506,7 @@ pub fn publish_tray(bus: &StateBus, items: &[TrayItem]) {
 
 /// Dependencies captured by built-in [`StateBus`] action handlers.
 pub struct ActionDeps {
-    pub bar_window: gtk4::ApplicationWindow,
-    pub bar_height: Rc<dyn Fn() -> i32>,
+    pub toggle_bar: Rc<dyn Fn()>,
     pub overlays: OverlayCoordinator,
     pub audio_tx: Sender<AudioCommand>,
     pub brightness: BrightnessController,
@@ -447,7 +517,7 @@ pub struct ActionDeps {
     pub notifications: NotificationDaemon,
     pub tray: TrayHost,
     pub ensure_service: Rc<dyn Fn(ServiceKind)>,
-    pub osd: OsdWindow,
+    pub osd: OsdController,
     pub config: Rc<RefCell<Config>>,
 }
 
@@ -499,26 +569,32 @@ pub fn register_default_actions(bus: &StateBus, deps: ActionDeps) {
     // ── overlay.* ──
     {
         let overlays = deps.overlays.clone();
-        let bar_h = Rc::clone(&deps.bar_height);
-        let bar_win = deps.bar_window.clone();
+        let toggle_bar = Rc::clone(&deps.toggle_bar);
+        let bus_ov = bus.clone();
+        let ensure = Rc::clone(&deps.ensure_service);
         bus.register_action_checked("overlay.toggle", move |args| {
             let name = args
                 .first()
                 .and_then(Value::as_str)
                 .ok_or_else(|| "overlay.toggle membutuhkan nama panel".to_owned())?;
             if name == "bar" {
-                bar_win.set_visible(!bar_win.is_visible());
+                toggle_bar();
                 return Ok(());
             }
             let id = OverlayId::from_name(name)
                 .ok_or_else(|| format!("nama overlay tidak dikenal '{name}'"))?;
-            overlays.toggle(id, bar_h());
+            if let Some(out) = args.get(1).and_then(Value::as_str) {
+                bus_ov.set("overlay.target_output", out);
+            }
+            crate::wake_services_for_overlay(&ensure, id);
+            overlays.toggle(id, bus_ov.get("bar.size").as_i64().unwrap_or(0) as i32);
             Ok(())
         });
     }
     {
         let overlays = deps.overlays.clone();
-        let bar_h = Rc::clone(&deps.bar_height);
+        let bus_ov = bus.clone();
+        let ensure = Rc::clone(&deps.ensure_service);
         bus.register_action_checked("overlay.open", move |args| {
             let name = args
                 .first()
@@ -526,13 +602,19 @@ pub fn register_default_actions(bus: &StateBus, deps: ActionDeps) {
                 .ok_or_else(|| "overlay.open membutuhkan nama panel".to_owned())?;
             let id = OverlayId::from_name(name)
                 .ok_or_else(|| format!("nama overlay tidak dikenal '{name}'"))?;
-            overlays.open(id, bar_h());
+            if let Some(out) = args.get(1).and_then(Value::as_str) {
+                bus_ov.set("overlay.target_output", out);
+            }
+            crate::wake_services_for_overlay(&ensure, id);
+            overlays.open(id, bus_ov.get("bar.size").as_i64().unwrap_or(0) as i32);
             Ok(())
         });
     }
     {
         let overlays = deps.overlays.clone();
+        let bus_ov = bus.clone();
         bus.register_action("overlay.close", move |_| {
+            bus_ov.set("overlay.target_output", "");
             overlays.close_active();
         });
     }
@@ -660,22 +742,9 @@ pub fn register_default_actions(bus: &StateBus, deps: ActionDeps) {
     }
     {
         let wifi = Rc::clone(&deps.wifi);
+        let bus_w = bus.clone();
         bus.register_action_checked("wifi.connect", move |args| {
-            let ssid = args
-                .first()
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| "wifi.connect membutuhkan SSID".to_owned())?;
-            let password = args
-                .get(1)
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
-            let _ = wifi.cmd_tx.send_blocking(WifiCommand::Connect {
-                ssid: ssid.to_owned(),
-                password,
-            });
-            Ok(())
+            super::controllers::dispatch_wifi_connect(&bus_w, &wifi, args)
         });
     }
     {
@@ -861,7 +930,6 @@ pub fn register_default_actions(bus: &StateBus, deps: ActionDeps) {
     {
         let tray = deps.tray.clone();
         let ensure = Rc::clone(&deps.ensure_service);
-        let fallback_win = deps.bar_window.clone();
         bus.register_action_checked("tray.menu", move |args| {
             let id = args
                 .first()
@@ -878,7 +946,6 @@ pub fn register_default_actions(bus: &StateBus, deps: ActionDeps) {
             let tray_cb = tray.clone();
             let item_cb = item.clone();
             let anchor_opt = super::compiler::last_clicked_widget();
-            let fb = fallback_win.clone();
             tray.fetch_menu(&item, move |entries| {
                 if entries.is_empty() {
                     return;
@@ -887,8 +954,6 @@ pub fn register_default_actions(bus: &StateBus, deps: ActionDeps) {
                     && w.is_mapped()
                 {
                     crate::ui::show_tray_menu(w, &tray_cb, &item_cb, &entries);
-                } else if fb.is_mapped() {
-                    crate::ui::show_tray_menu(&fb, &tray_cb, &item_cb, &entries);
                 }
             });
             Ok(())
@@ -901,7 +966,7 @@ pub fn register_default_actions(bus: &StateBus, deps: ActionDeps) {
         bus.register_action_checked("shell.spawn", move |args| {
             if matches!(bus_s.get("shell.preset_trusted"), Value::Bool(false)) {
                 return Err(
-                    "shell.spawn diblokir: preset belum di-trust (jalankan `ashell preset trust <nama>`)"
+                    "shell.spawn diblokir: preset belum di-trust (jalankan `shellie preset trust <nama>`)"
                         .to_owned(),
                 );
             }
@@ -928,8 +993,8 @@ pub fn register_default_actions(bus: &StateBus, deps: ActionDeps) {
     {
         let cfg = Rc::clone(&deps.config);
         bus.register_action("shell.lock", move |_| {
-            let cmd = cfg.borrow().panels.session.lock_command.clone();
-            crate::ui::session_panel::run_lock_command(&cmd);
+            let cmd = cfg.borrow().lock_command.clone();
+            run_lock_command(&cmd);
         });
     }
 }
@@ -978,7 +1043,7 @@ mod tests {
             &IpcMessage::Event(NiriEvent::WindowsChanged {
                 windows: vec![Window {
                     id: 7,
-                    title: Some("ashell — Neovim".to_owned()),
+                    title: Some("shellie — Neovim".to_owned()),
                     app_id: Some("alacritty".to_owned()),
                     is_focused: true,
                 }],
@@ -1004,7 +1069,7 @@ mod tests {
                 .unwrap()
                 .eval(&bus, &EvalScope::empty())
                 .unwrap(),
-            Value::from("ashell — …")
+            Value::from("shellie —…")
         );
     }
 
@@ -1088,7 +1153,7 @@ mod tests {
                 icon_name: "spotify-client".to_owned(),
                 icon_theme_path: None,
                 icon_pixmap: None,
-                icon_path: Some("/run/user/1000/ashell-tray/spotify.png".to_owned()),
+                icon_path: Some("/run/user/1000/shellie-tray/spotify.png".to_owned()),
                 tooltip: "Spotify".to_owned(),
                 menu_path: Some("/MenuBar".to_owned()),
             }],
@@ -1105,7 +1170,7 @@ mod tests {
                 .unwrap()
                 .eval(&bus, &scope)
                 .unwrap(),
-            Value::from("/run/user/1000/ashell-tray/spotify.png")
+            Value::from("/run/user/1000/shellie-tray/spotify.png")
         );
         assert_eq!(
             Expr::parse("item.has_menu")

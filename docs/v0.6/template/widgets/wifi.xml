@@ -1,0 +1,100 @@
+<!-- shellie-template: v0.6 -->
+<window xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:noNamespaceSchemaLocation="../shellie.xsd"
+        xmlns:class="urn:shellie:class"
+        xmlns:on="urn:shellie:on"
+        name="shellie-wifi"
+        output="focused"
+        layer="overlay"
+        anchor="top right"
+        follow-bar="true"
+        bar-gap="8"
+        margin-right="12"
+        exclusive="false"
+        keyboard="exclusive"
+        overlay-group="true"
+        lazy-mount="true"
+        stagger="true"
+        visible="overlay.active == 'wifi'"
+        anim-in="shader('silk-bloom.glsl', duration: 380ms, origin: 'top right')"
+        anim-out="shader('pop-burst.glsl', duration: 420ms)">
+  <state name="pending_ssid" default="''" />
+  <bind key="Escape" action="overlay.close()" />
+
+  <box orientation="vertical" class="panel-surface" spacing="12" width="360">
+    <PanelHeader title="Wi-Fi" subtitle="{{ wifi.enabled ? 'Aktif' : 'Nonaktif' }}">
+      <button class="circle-btn" tooltip="Scan ulang" if="wifi.enabled" on:click="wifi.scan()">
+        <icon name="view-refresh-symbolic" size="15" />
+      </button>
+      <switch active="wifi.enabled" on:toggle="wifi.toggle()" />
+    </PanelHeader>
+
+    <if test="wifi.connected">
+      <BentoCard title="{{ wifi.ssid }}" subtitle="{{ wifi.signal }}%" accent="sky">
+        <box spacing="8" valign="center">
+          <box class="icon-badge" halign="center" valign="center" hexpand="false" vexpand="false">
+            <icon name="{{ wifi.icon }}" size="16" hexpand="true" vexpand="true" halign="center" valign="center" />
+          </box>
+          <label text="{{ wifi.security | default('Open') }}" class="status-pill sage" />
+          <box hexpand="true" />
+          <button class="pill-btn danger" on:click="wifi.disconnect()">
+            <label text="Putuskan" />
+          </button>
+          <button class="ink-cta danger" on:click="wifi.forget(wifi.ssid)">
+            <label text="Lupakan" />
+          </button>
+        </box>
+      </BentoCard>
+    </if>
+
+    <if test="wifi.error != ''">
+      <label class="error-text" text="{{ wifi.error }}" wrap="true" halign="start" />
+    </if>
+
+    <!-- Password-safe: $value dikirim langsung ke Rust tanpa menyentuh StateBus -->
+    <if test="state.pending_ssid != '' &amp;&amp; wifi.connecting_ssid == ''">
+      <BentoCard title="Sambungkan ke {{ state.pending_ssid }}" accent="sky">
+        <box orientation="vertical" spacing="8">
+          <entry class="text-input"
+                 password="true"
+                 autofocus="true"
+                 placeholder="Masukkan password Wi-Fi..."
+                 on:submit="wifi.connect(state.pending_ssid, $value)"
+                 on:escape="state.set('pending_ssid', '')" />
+          <box spacing="6" halign="end">
+            <button class="pill-btn" on:click="state.set('pending_ssid', '')">
+              <label text="Batal" />
+            </button>
+          </box>
+        </box>
+      </BentoCard>
+    </if>
+
+    <if test="wifi.enabled">
+      <scroll max-height="276">
+        <list each="net in wifi.networks" key="net.ssid" item-height="54">
+          <button class="row-item"
+                  class:active="net.ssid == wifi.ssid"
+                  on:click="net.saved || net.security == '' ? wifi.connect(net.ssid) : state.set('pending_ssid', net.ssid)">
+            <box spacing="10" valign="center">
+              <box class="icon-badge"
+                   class:badge-sage="net.ssid == wifi.ssid"
+                   halign="center" valign="center" hexpand="false" vexpand="false">
+                <icon name="{{ net.icon }}" size="16" hexpand="true" vexpand="true" halign="center" valign="center" />
+              </box>
+              <box orientation="vertical" spacing="2" hexpand="true">
+                <label text="{{ net.ssid }}" class="row-title" halign="start" ellipsize="end" />
+                <box spacing="6" valign="center">
+                  <label text="{{ net.signal }}%" class="bento-sub" />
+                  <label if="net.saved" text="Tersimpan" class="status-pill sage" />
+                  <icon if="net.secured &amp;&amp; !net.saved" name="channel-secure-symbolic" size="11" />
+                </box>
+              </box>
+              <box class="select-dot" class:active="net.ssid == wifi.ssid" />
+            </box>
+          </button>
+        </list>
+      </scroll>
+    </if>
+  </box>
+</window>

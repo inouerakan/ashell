@@ -1,0 +1,25 @@
+{
+  "$schema_version": 1,
+  "lock_command": "hyprlock",
+  "wallpaper_dir": "~/Pictures/Wallpapers",
+  "wallpaper_excluded_folders": [
+    "Screenshots"
+  ],
+  "awww_transition_type": "grow",
+  "awww_transition_fps": 60,
+  "awww_transition_duration": 0.85,
+  "clipboard_max_entries": 50,
+  "clipboard_ignore_passwords": true,
+  "notification_max_history": 50,
+  "notification_default_timeout_ms": 5000,
+  "audio_max_volume_percent": 120,
+  "audio_step_percent": 5,
+  "brightness_step_percent": 5,
+  "reduce_motion": false,
+  "animation_speed_multiplier": 1.0,
+  "power_saver_lite_anim": true,
+  "fetch_remote_album_art": true,
+  "source_max_active": 32,
+  "image_max_cache_px": 512,
+  "safe_mode_on_boot_error": true
+}

@@ -8,9 +8,9 @@ use crate::anim::shader::builtins::{
 pub const BUILTIN_PRESET_NAME: &str = "pastel-bento";
 
 pub const DEFAULT_STYLE_CSS: &str = include_str!("../../style.css");
-pub const BENTO_CARD_XML: &str = include_str!("../../docs/v2/examples/widgets/BentoCard.xml");
-pub const EXAMPLE_BAR_XML: &str = include_str!("../../docs/v2/examples/widgets/bar.xml");
-pub const EXAMPLE_MINI_MEDIA_XML: &str = include_str!("../../docs/v2/examples/widgets/mini-media.xml");
+pub const BENTO_CARD_XML: &str = include_str!("../../docs/archive/v2/examples/widgets/BentoCard.xml");
+pub const EXAMPLE_BAR_XML: &str = include_str!("../../docs/archive/v2/examples/widgets/bar.xml");
+pub const EXAMPLE_MINI_MEDIA_XML: &str = include_str!("../../docs/archive/v2/examples/widgets/mini-media.xml");
 
 pub const PILL_BUTTON_XML: &str = r#"<!-- Reusable Component: components/PillButton.xml -->
 <component name="PillButton" props="icon='', label='', accent='subtle'">
@@ -65,10 +65,10 @@ pub fn builtin_manifest() -> super::PresetManifest {
         name: BUILTIN_PRESET_NAME.to_owned(),
         display_name: "Soft Pastel Bento".to_owned(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
-        author: "ashell".to_owned(),
+        author: "shellie".to_owned(),
         description: "Warm alabaster surfaces, pastel accents, and spring-driven bento cards."
             .to_owned(),
-        min_ashell_version: "0.1.0".to_owned(),
+        min_shellie_version: "0.1.0".to_owned(),
         mode: crate::config::PresetMode::Extend,
         replaces: Vec::new(),
         entry_widgets: Vec::new(),

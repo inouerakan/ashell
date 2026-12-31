@@ -110,7 +110,7 @@ impl NotificationDaemon {
             return;
         }
         let Ok(node_info) = gio::DBusNodeInfo::for_xml(INTROSPECTION_XML) else {
-            eprintln!("ashell: gagal parse XML org.freedesktop.Notifications");
+            eprintln!("shellie: gagal parse XML org.freedesktop.Notifications");
             return;
         };
         let Some(iface_info) = node_info.lookup_interface(NOTIF_BUS) else {
@@ -136,14 +136,14 @@ impl NotificationDaemon {
                         guard._reg_id = Some(reg_id);
                     }
                     Err(err) => {
-                        eprintln!("ashell: gagal mendaftarkan object notifications: {err}");
+                        eprintln!("shellie: gagal mendaftarkan object notifications: {err}");
                     }
                 }
             },
             |_, _| {},
             |_, name| {
                 eprintln!(
-                    "ashell: nama D-Bus {name} sudah dimiliki daemon lain; notifikasi native tidak aktif"
+                    "shellie: nama D-Bus {name} sudah dimiliki daemon lain; notifikasi native tidak aktif"
                 );
             },
         );
@@ -203,6 +203,7 @@ impl NotificationDaemon {
         cb(NotifEvent::Closed { id, unread });
     }
 
+    #[allow(dead_code)]
     pub fn invoke_action(&self, id: u32, action_key: String) {
         let conn = self.inner.borrow().conn.clone();
         if let Some(conn) = conn {
@@ -251,7 +252,7 @@ impl NotificationDaemon {
             }
             "GetServerInformation" => {
                 invocation.return_value(Some(
-                    &("ashell", "ashell", env!("CARGO_PKG_VERSION"), "1.2").to_variant(),
+                    &("shellie", "shellie", env!("CARGO_PKG_VERSION"), "1.2").to_variant(),
                 ));
             }
             "CloseNotification" => {

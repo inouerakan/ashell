@@ -100,6 +100,7 @@ impl OverlayCoordinator {
         }
     }
 
+    #[allow(dead_code)]
     pub fn set_disabled(&self, id: OverlayId, disabled: bool) {
         let close_if_active = {
             let mut inner = self.inner.borrow_mut();
@@ -178,6 +179,7 @@ impl OverlayCoordinator {
 
     /// Synchronizes coordinator state when an overlay dismisses itself
     /// (for example via Escape, close button, or clicking the backdrop).
+    #[allow(dead_code)]
     pub fn notify_closed(&self, id: OverlayId) {
         let listeners = {
             let mut inner = self.inner.borrow_mut();

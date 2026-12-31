@@ -1,0 +1,860 @@
+/* shellie-template: v0.6 */
+@import url("colors.css");
+
+/* ---------- Global Reset ---------- */
+window {
+  background: transparent;
+  color: @ink_primary;
+  font-family: "Inter", "Plus Jakarta Sans", "Noto Sans", sans-serif;
+  font-size: 12px;
+}
+
+button {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  color: @ink_primary;
+  outline: none;
+  padding: 0;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* ---------- Root State Hooks ---------- */
+window.power-saver .panel-surface,
+window.power-saver .bento-card,
+window.power-saver .osd-pill,
+window.power-saver .toast-card,
+window.power-saver .tray-popover {
+  box-shadow: none;
+}
+
+window.reduce-motion * {
+  transition: none;
+}
+
+/* ---------- Typography Helpers ---------- */
+.unit-muted {
+  color: @ink_muted;
+  font-weight: 500;
+  font-feature-settings: "tnum";
+}
+
+/* ---------- Scrollbars (5px Pill) ---------- */
+scrollbar {
+  background: transparent;
+}
+
+scrollbar trough {
+  background: transparent;
+  min-width: 5px;
+  min-height: 5px;
+}
+
+scrollbar slider {
+  background-color: @border_strong;
+  border-radius: 9999px;
+  min-width: 5px;
+  min-height: 5px;
+}
+
+scrollbar slider:hover {
+  background-color: @ink_muted;
+}
+
+/* ---------- Floating Capsule Status Bar (30px outer, 24px items) ---------- */
+.bar-surface {
+  background-color: @bg_surface;
+  border: 1px solid @border_hairline;
+  border-radius: 16px;
+  padding: 2px 5px;
+  min-height: 24px;
+}
+
+.icon-btn {
+  background-color: @bg_subtle;
+  border-radius: 9999px;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+  color: @ink_primary;
+  transition: background-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+              color 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.icon-btn:hover {
+  background-color: @bg_muted;
+}
+
+.icon-btn.active {
+  background-color: @accent_butter;
+  color: @ink_primary;
+}
+
+.icon-btn.active:hover {
+  background-color: @accent_butter_hover;
+}
+
+.icon-btn.dnd {
+  background-color: alpha(@accent_lavender, 0.65);
+  color: @ink_primary;
+}
+
+.workspaces-track {
+  background-color: @bg_subtle;
+  border-radius: 9999px;
+  padding: 2px;
+  min-height: 20px;
+}
+
+.segmented-track {
+  background-color: @bg_subtle;
+  border-radius: 9999px;
+  padding: 3px;
+}
+
+.sliding-indicator {
+  color: @accent_sky;
+  border-radius: 9999px;
+}
+
+.ws-btn {
+  background: transparent;
+  border-radius: 9999px;
+  min-width: 20px;
+  min-height: 20px;
+  padding: 0 8px;
+  color: @ink_secondary;
+  font-size: 12px;
+  font-weight: 500;
+  font-feature-settings: "tnum";
+  transition: background-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+              color 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ws-btn:hover {
+  color: @ink_primary;
+}
+
+.ws-btn.occupied {
+  background-color: alpha(@accent_sky, 0.42);
+  color: @ink_primary;
+}
+
+.ws-btn.active {
+  color: @ink_primary;
+  font-weight: 700;
+}
+
+.ws-btn.urgent {
+  background-color: @accent_coral;
+  color: @ink_primary;
+  font-weight: 700;
+}
+
+.segmented-pill {
+  background: transparent;
+  border-radius: 9999px;
+  padding: 6px 13px;
+  color: @ink_secondary;
+  font-size: 12px;
+  font-weight: 500;
+  transition: background-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+              color 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.segmented-pill:hover {
+  color: @ink_primary;
+}
+
+.segmented-pill.active {
+  color: @ink_primary;
+  font-weight: 700;
+}
+
+.window-title {
+  background: transparent;
+  color: @ink_primary;
+  font-size: 12px;
+  font-weight: 500;
+  min-height: 24px;
+  padding: 0 6px;
+}
+
+.tray-pill {
+  background-color: @bg_subtle;
+  border-radius: 9999px;
+  padding: 0 6px;
+  min-height: 24px;
+}
+
+.tray-btn {
+  border-radius: 9999px;
+  min-width: 20px;
+  min-height: 20px;
+  padding: 0;
+  transition: background-color 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.tray-btn:hover {
+  background-color: @bg_muted;
+}
+
+.quick-pill {
+  background-color: @bg_subtle;
+  border-radius: 9999px;
+  padding: 0 10px;
+  min-height: 24px;
+  transition: background-color 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.quick-pill:hover {
+  background-color: @bg_muted;
+}
+
+.quick-pill.active {
+  background-color: @accent_butter;
+  color: @ink_primary;
+}
+
+.quick-pill.active:hover {
+  background-color: @accent_butter_hover;
+}
+
+.clock-pill {
+  background-color: @bg_subtle;
+  border-radius: 9999px;
+  padding: 0 11px;
+  min-height: 24px;
+  transition: background-color 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.clock-pill:hover {
+  background-color: @bg_muted;
+}
+
+.clock-pill.active {
+  background-color: @accent_butter;
+  color: @ink_primary;
+}
+
+.clock-pill.active:hover {
+  background-color: @accent_butter_hover;
+}
+
+.battery-low {
+  color: @accent_coral;
+}
+
+.clock-date {
+  color: @ink_secondary;
+  font-size: 11px;
+  font-weight: 500;
+  margin-right: 4px;
+}
+
+.clock-time {
+  color: @ink_primary;
+  font-size: 12px;
+  font-weight: 700;
+  font-feature-settings: "tnum";
+}
+
+.bat-pct {
+  color: @ink_primary;
+  font-size: 11px;
+  font-weight: 700;
+  font-feature-settings: "tnum";
+}
+
+.unread-dot {
+  min-width: 7px;
+  min-height: 7px;
+  border-radius: 9999px;
+  background-color: @accent_coral;
+  border: 1.5px solid @bg_subtle;
+  margin-top: 2px;
+  margin-right: 2px;
+}
+
+/* ---------- Tray Popover ---------- */
+popover.tray-popover > contents {
+  background-color: @bg_surface;
+  border: 1px solid @border_strong;
+  border-radius: 14px;
+  padding: 6px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+.tray-menu-box {
+  background: transparent;
+}
+
+button.tray-menu-item {
+  background: transparent;
+  color: @ink_primary;
+  border-radius: 10px;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  transition: background-color 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+button.tray-menu-item:hover {
+  background-color: @bg_muted;
+}
+
+button.tray-menu-item:disabled {
+  color: @ink_muted;
+}
+
+/* ---------- Floating Panels & Bento Cards ---------- */
+.panel-backdrop {
+  background-color: transparent;
+}
+
+.panel-surface {
+  background-color: @bg_surface;
+  border: 1px solid @border_strong;
+  border-radius: 24px;
+  padding: 16px;
+  box-shadow: none;
+}
+
+/* Strip GTK4's default ListView selection/hover chrome so Bento rows stay clean */
+listview.shellie-virtual-list,
+listview.shellie-virtual-list > row {
+  background: transparent;
+  border: none;
+  outline: none;
+  box-shadow: none;
+  padding: 0;
+  margin: 0;
+}
+
+listview.shellie-virtual-list > row {
+  margin-bottom: 6px;
+}
+
+listview.shellie-virtual-list > row:last-child {
+  margin-bottom: 0;
+}
+
+listview.shellie-virtual-list > row:hover,
+listview.shellie-virtual-list > row:selected,
+listview.shellie-virtual-list > row:focus {
+  background: transparent;
+  outline: none;
+  box-shadow: none;
+}
+
+.panel-header-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: @ink_primary;
+}
+
+.panel-header-sub {
+  font-size: 11px;
+  font-weight: 500;
+  color: @ink_secondary;
+  font-feature-settings: "tnum";
+}
+
+.bento-card {
+  background-color: @bg_subtle;
+  border: 1px solid @border_hairline;
+  border-radius: 16px;
+  padding: 14px;
+  box-shadow: none;
+  transition: background-color 260ms cubic-bezier(0.22, 1, 0.36, 1),
+              border-color 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.bento-card.accent-sky      { background-color: @accent_sky; border-color: transparent; }
+.bento-card.accent-sage     { background-color: @accent_sage; border-color: transparent; }
+.bento-card.accent-butter   { background-color: @accent_butter; border-color: transparent; }
+.bento-card.accent-peach    { background-color: @accent_peach; border-color: transparent; }
+.bento-card.accent-coral    { background-color: alpha(@accent_coral, 0.22); border-color: @accent_coral; }
+.bento-card.accent-lavender { background-color: alpha(@accent_lavender, 0.35); border-color: transparent; }
+
+.bento-card.critical {
+  background-color: alpha(@accent_coral, 0.20);
+  border-color: @accent_coral;
+}
+
+.bento-card.accent-sky .bento-sub,
+.bento-card.accent-sage .bento-sub,
+.bento-card.accent-butter .bento-sub,
+.bento-card.accent-peach .bento-sub {
+  color: alpha(@ink_primary, 0.82);
+}
+
+.bento-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: @ink_primary;
+}
+
+.bento-sub {
+  font-size: 11px;
+  font-weight: 500;
+  color: @ink_secondary;
+  font-feature-settings: "tnum";
+}
+
+.media-player-tag {
+  font-size: 10px;
+  font-weight: 600;
+  color: @ink_secondary;
+}
+
+/* ---------- Icon Badges & Status Pills ---------- */
+.icon-badge {
+  min-width: 36px;
+  min-height: 36px;
+  border-radius: 12px;
+  background-color: @bg_elevated;
+  color: @ink_primary;
+}
+
+.icon-badge.badge-sky      { background-color: @accent_sky; }
+.icon-badge.badge-sage     { background-color: @accent_sage; }
+.icon-badge.badge-butter   { background-color: @accent_butter; }
+.icon-badge.badge-peach    { background-color: @accent_peach; }
+.icon-badge.badge-coral    { background-color: @accent_coral; }
+.icon-badge.badge-lavender { background-color: @accent_lavender; }
+
+.status-pill {
+  background-color: @bg_elevated;
+  border-radius: 9999px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: @ink_primary;
+  font-feature-settings: "tnum";
+}
+
+.status-pill.sky    { background-color: @accent_sky; }
+.status-pill.sage   { background-color: @accent_sage; }
+.status-pill.butter { background-color: @accent_butter; font-size: 10px; font-weight: 700; }
+.status-pill.coral  { background-color: @accent_coral; }
+
+.select-dot {
+  min-width: 8px;
+  min-height: 8px;
+  border-radius: 9999px;
+  background-color: @border_strong;
+}
+
+.select-dot.active {
+  background-color: @accent_sage;
+}
+
+/* ---------- Controls, Rows, Chips & CTA ---------- */
+.row-item {
+  background-color: @bg_subtle;
+  border: 1px solid transparent;
+  border-radius: 16px;
+  padding: 10px 12px;
+  transition: background-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+              border-color 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.row-item:hover {
+  background-color: @bg_muted;
+}
+
+.row-item.active,
+.row-item.selected {
+  background-color: @accent_sky;
+  border-color: transparent;
+}
+
+.row-item.bt-connected {
+  background-color: alpha(@accent_sky, 0.38);
+  border-color: transparent;
+}
+
+.row-item.launcher-row {
+  border-radius: 14px;
+  transition: background-color 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.row-item.launcher-row.selected {
+  background-color: @accent_sky;
+}
+
+.row-item.confirming {
+  background-color: alpha(@accent_coral, 0.35);
+  border-color: @accent_coral;
+  font-weight: 700;
+}
+
+.row-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: @ink_primary;
+}
+
+.pill-btn {
+  background-color: @bg_elevated;
+  border-radius: 9999px;
+  padding: 6px 12px;
+  min-height: 30px;
+  font-size: 12px;
+  font-weight: 600;
+  color: @ink_primary;
+  transition: background-color 220ms cubic-bezier(0.22, 1, 0.36, 1),
+              color 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pill-btn:hover {
+  background-color: @bg_muted;
+}
+
+.pill-btn.active {
+  background-color: @accent_sage;
+  color: @ink_primary;
+}
+
+.pill-btn.active:hover {
+  background-color: @accent_sage_hover;
+}
+
+.pill-btn.dnd-btn.active {
+  background-color: @accent_lavender;
+  color: @ink_primary;
+}
+
+.pill-btn.danger:hover {
+  background-color: @accent_coral;
+  color: @ink_primary;
+}
+
+.pill-cta,
+.ink-cta {
+  background-color: @accent_butter;
+  color: @ink_primary;
+  border-radius: 9999px;
+  padding: 6px 14px;
+  min-height: 30px;
+  font-size: 12px;
+  font-weight: 700;
+  transition: background-color 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pill-cta:hover,
+.ink-cta:hover {
+  background-color: @accent_butter_hover;
+}
+
+.ink-cta.danger {
+  background-color: @bg_elevated;
+  color: @ink_primary;
+}
+
+.ink-cta.danger:hover {
+  background-color: @accent_coral;
+}
+
+.circle-btn {
+  background-color: @bg_subtle;
+  border-radius: 9999px;
+  min-width: 34px;
+  min-height: 34px;
+  color: @ink_primary;
+  transition: background-color 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.circle-btn:hover {
+  background-color: @bg_muted;
+}
+
+.circle-btn.chip {
+  background-color: @bg_elevated;
+  border: 1px solid @border_hairline;
+  min-width: 30px;
+  min-height: 30px;
+}
+
+.circle-btn.chip:hover {
+  background-color: @bg_muted;
+}
+
+.circle-btn.chip.danger:hover {
+  background-color: @accent_coral;
+}
+
+.circle-btn.toast-close {
+  background-color: @bg_subtle;
+  min-width: 24px;
+  min-height: 24px;
+}
+
+.circle-btn.toast-close:hover {
+  background-color: @bg_muted;
+}
+
+.media-btn {
+  background-color: @bg_elevated;
+  border-radius: 9999px;
+  min-width: 30px;
+  min-height: 30px;
+  transition: background-color 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.media-btn:hover {
+  background-color: @bg_muted;
+}
+
+.media-play-btn {
+  background-color: @accent_butter;
+  color: @ink_primary;
+  border-radius: 9999px;
+  min-width: 34px;
+  min-height: 34px;
+  transition: background-color 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.media-play-btn:hover {
+  background-color: @accent_butter_hover;
+}
+
+.tile-btn {
+  background-color: @bg_subtle;
+  border: 1px solid @border_hairline;
+  border-radius: 16px;
+  padding: 12px;
+  transition: background-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+              border-color 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.tile-btn:hover {
+  background-color: @bg_muted;
+}
+
+.tile-btn.active {
+  background-color: @accent_sky;
+  border-color: transparent;
+}
+
+.tile-btn.active:hover {
+  background-color: @accent_sky_hover;
+}
+
+.tile-btn .icon-badge {
+  background-color: @bg_elevated;
+  min-width: 34px;
+  min-height: 34px;
+  border-radius: 9999px;
+}
+
+.tile-btn.active .icon-badge {
+  background-color: alpha(@ink_primary, 0.14);
+}
+
+.tile-btn.active .bento-sub {
+  color: alpha(@ink_primary, 0.82);
+}
+
+/* ---------- Switch Toggle ---------- */
+switch {
+  background-color: @bg_muted;
+  border-radius: 9999px;
+  min-width: 40px;
+  min-height: 22px;
+  transition: background-color 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+switch:checked {
+  background-color: @accent_sage;
+}
+
+switch slider {
+  background-color: @ink_primary;
+  border-radius: 9999px;
+  min-width: 16px;
+  min-height: 16px;
+  margin: 3px;
+}
+
+/* ---------- Inputs & Banners ---------- */
+.search-input,
+.text-input {
+  background-color: @bg_elevated;
+  border: 1px solid @border_hairline;
+  border-radius: 12px;
+  padding: 6px 12px;
+  min-height: 34px;
+  color: @ink_primary;
+  font-size: 12px;
+  outline: none;
+  box-shadow: none;
+  transition: border-color 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.search-input.launcher-search {
+  border-radius: 14px;
+  font-size: 14px;
+}
+
+.search-input:focus,
+.search-input:focus-within,
+.text-input:focus,
+.text-input:focus-within {
+  border-color: @border_strong;
+  outline: none;
+  box-shadow: none;
+}
+
+.empty-state {
+  color: @ink_muted;
+  font-size: 12px;
+  padding: 18px 0;
+}
+
+.error-text {
+  background-color: alpha(@accent_coral, 0.22);
+  border: 1px solid @accent_coral;
+  border-radius: 12px;
+  padding: 8px 12px;
+  color: @ink_primary;
+  font-size: 12px;
+}
+
+/* ---------- Sliders (Distinct Per-Channel Colors) ---------- */
+.slider-label {
+  font-size: 11px;
+  color: @ink_primary;
+  font-weight: 600;
+  font-feature-settings: "tnum";
+}
+
+scale trough {
+  background-color: @bg_muted;
+  border-radius: 9999px;
+  min-height: 6px;
+}
+
+scale.slider-volume highlight { background-color: @slider_volume; border-radius: 9999px; }
+scale.slider-mic highlight    { background-color: @slider_mic; border-radius: 9999px; }
+scale.slider-bright highlight { background-color: @slider_brightness; border-radius: 9999px; }
+
+scale slider {
+  background-color: @slider_knob;
+  border: 1px solid @border_strong;
+  border-radius: 9999px;
+  min-width: 14px;
+  min-height: 14px;
+}
+
+/* ---------- Media, Clipboard & Wallpaper ---------- */
+.album-art,
+.mini-album-art {
+  border-radius: 12px;
+}
+
+.clip-thumb {
+  border-radius: 10px;
+}
+
+.wp-tile {
+  background-color: @bg_subtle;
+  border: 2px solid transparent;
+  border-radius: 16px;
+  padding: 4px;
+  transition: background-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+              border-color 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.wp-tile:hover {
+  background-color: @bg_muted;
+}
+
+.wp-tile.active {
+  background-color: alpha(@accent_sky, 0.30);
+  border-color: @accent_sky;
+}
+
+.wp-thumb {
+  border-radius: 12px;
+}
+
+/* ---------- OSD Pill (248x46, mode-colored) ---------- */
+.osd-pill {
+  background-color: @bg_surface;
+  border: 1px solid @border_strong;
+  border-radius: 20px;
+  padding: 8px 14px;
+  min-height: 46px;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35);
+}
+
+.osd-icon-chip {
+  min-width: 30px;
+  min-height: 30px;
+  border-radius: 9999px;
+  background-color: @accent_sky;
+  color: @ink_primary;
+}
+
+.osd-pill.mode-volume .osd-icon-chip     { background-color: @accent_sky; }
+.osd-pill.mode-brightness .osd-icon-chip { background-color: @accent_butter; }
+.osd-pill.mode-mic .osd-icon-chip        { background-color: @accent_sage; }
+.osd-pill.mode-muted .osd-icon-chip      { background-color: @accent_coral; }
+
+.osd-pill progressbar trough {
+  background-color: @bg_muted;
+  border-radius: 9999px;
+  min-height: 8px;
+}
+
+.osd-pill progressbar progress {
+  background-color: @accent_sky;
+  border-radius: 9999px;
+  min-height: 8px;
+}
+
+.osd-pill.mode-volume progressbar progress     { background-color: @accent_sky; }
+.osd-pill.mode-brightness progressbar progress { background-color: @accent_butter; }
+.osd-pill.mode-mic progressbar progress        { background-color: @accent_sage; }
+.osd-pill.mode-muted progressbar progress      { background-color: @accent_coral; }
+
+.osd-value {
+  font-size: 11px;
+  font-weight: 700;
+  color: @ink_primary;
+  font-feature-settings: "tnum";
+}
+
+/* ---------- Notification Toasts ---------- */
+.toast-card {
+  background-color: @bg_surface;
+  border: 1px solid @border_strong;
+  border-radius: 18px;
+  padding: 12px 14px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.38);
+}
+
+.toast-card.critical {
+  background-color: alpha(@accent_coral, 0.20);
+  border-color: @accent_coral;
+}
+
+.toast-title {
+  font-weight: 700;
+  font-size: 12px;
+  color: @ink_primary;
+}
+
+.toast-body {
+  color: @ink_secondary;
+  font-size: 12px;
+}
+
+.notif-age {
+  color: @ink_muted;
+  font-size: 10px;
+  font-feature-settings: "tnum";
+}

@@ -2,52 +2,199 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use gtk4::gdk;
+use gtk4::gio;
 use gtk4::glib;
 use gtk4::pango;
 use gtk4::prelude::*;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
 use crate::anim::easing::EasingCurve;
+use crate::anim::shader::{MAX_SHADER_DURATION_MS, MIN_SHADER_DURATION_MS};
 use crate::anim::spring::SpringParams;
 use crate::anim::{
     AnimBox, AnimKind, AnimMotion, AnimTransformSpec, AnimationsConfig, ResolvedPanelAnim,
-    SlidingIndicator, SlideEdge,
+    SlideEdge, SlidingIndicator,
 };
 
-use super::expr::{EvalScope, Expr, TemplateString};
+use super::expr::{EvalScope, Expr, LocalStateBackend, TemplateString};
+use super::image_cache;
 use super::reconcile::{ForContainer, GtkForSlot, KeyedReconciler};
-use super::state_bus::{StateBus, SubscriptionGroup};
+use super::state_bus::{StateBus, SubscriptionGroup, SubscriptionId};
 use super::template::{AttrValue, ElementNode, TemplateNode};
 use super::value::Value;
+use super::window_runtime::{
+    LocalStateStore, StateDecl, compute_follow_bar_margins, default_ui_state_path,
+    diff_window_outputs, infer_bar_edge, parse_key_binding, resolve_bar_auto_anim,
+    resolve_target_outputs,
+};
 
 const SLIDER_THROTTLE_MS: u64 = 45;
 const SLIDER_COOLDOWN_MS: u64 = 400;
+const FOR_SOFT_CAP: usize = 100;
 
-/// Live GTK4 declarative windows and their reactive subscriptions.
-/// Dropping or calling [`CompiledRuntime::teardown`] cleanly closes every window and
-/// detaches every `StateBus` subscription with zero leaks.
+/// Live window metrics reported by `shellie inspect --perf`.
+#[derive(Debug, Clone)]
+pub struct WindowPerfSnapshot {
+    pub name: String,
+    pub output: String,
+    pub mounted: bool,
+    pub widget_count: usize,
+    pub subscription_count: usize,
+}
+
+struct WindowPerfTracker {
+    name: String,
+    output: String,
+    mounted: Cell<bool>,
+    root_widget: RefCell<Option<glib::WeakRef<gtk4::Widget>>>,
+    subs_count: Cell<usize>,
+}
+
+struct WindowInstance {
+    window: gtk4::ApplicationWindow,
+    window_subs: SubscriptionGroup,
+    child_subs: Rc<RefCell<Option<SubscriptionGroup>>>,
+    local_state: LocalStateStore,
+    tracker: Rc<WindowPerfTracker>,
+    is_bar: bool,
+    output: String,
+}
+
+impl WindowInstance {
+    fn teardown(mut self, bus: &StateBus) {
+        self.local_state.clear_listeners();
+        drop(self.child_subs.borrow_mut().take());
+        self.window_subs.clear();
+        self.tracker.mounted.set(false);
+        self.tracker.subs_count.set(0);
+        *self.tracker.root_widget.borrow_mut() = None;
+        if self.is_bar {
+            super::bridge::clear_bar_geometry_for_output(bus, &self.output);
+        }
+        self.window.set_visible(false);
+        self.window.close();
+    }
+}
+
+struct RuntimeInner {
+    app: gtk4::Application,
+    bus: StateBus,
+    anim_cfg: AnimationsConfig,
+    image_max_cache_px: i32,
+    window_specs: Vec<ElementNode>,
+    instances: HashMap<(usize, String), WindowInstance>,
+    monitors_list: Option<gio::ListModel>,
+    monitors_sig_id: Option<glib::SignalHandlerId>,
+    focus_sub: Option<SubscriptionId>,
+}
+
+/// Live GTK4 declarative windows (with multi-monitor hot-plug support) and their reactive
+/// subscriptions. Dropping or calling [`CompiledRuntime::teardown`] cleanly closes every window
+/// and detaches every `StateBus` subscription with zero leaks.
 pub struct CompiledRuntime {
-    windows: Vec<gtk4::ApplicationWindow>,
-    subs: SubscriptionGroup,
+    inner: Rc<RefCell<RuntimeInner>>,
 }
 
 impl CompiledRuntime {
     pub fn window_count(&self) -> usize {
-        self.windows.len()
+        self.inner.borrow().instances.len()
+    }
+
+    /// Toggles visibility of all mounted window instances matching `name` (e.g. `"shellie-bar"`).
+    pub fn toggle_window(&self, name: &str) -> bool {
+        let matching: Vec<gtk4::ApplicationWindow> = self
+            .inner
+            .borrow()
+            .instances
+            .values()
+            .filter(|inst| inst.tracker.name == name)
+            .map(|inst| inst.window.clone())
+            .collect();
+        if matching.is_empty() {
+            return false;
+        }
+        let target_vis = !matching.iter().any(|w| w.is_visible());
+        for w in matching {
+            w.set_visible(target_vis);
+        }
+        true
+    }
+
+    pub fn perf_snapshots(&self) -> Vec<WindowPerfSnapshot> {
+        let mut list: Vec<WindowPerfSnapshot> = self
+            .inner
+            .borrow()
+            .instances
+            .values()
+            .map(|inst| {
+                let p = &inst.tracker;
+                let widget_count = if p.mounted.get() {
+                    p.root_widget
+                        .borrow()
+                        .as_ref()
+                        .and_then(|w| w.upgrade())
+                        .map_or(0, |root| count_widgets(&root))
+                } else {
+                    0
+                };
+                WindowPerfSnapshot {
+                    name: p.name.clone(),
+                    output: p.output.clone(),
+                    mounted: p.mounted.get(),
+                    widget_count,
+                    subscription_count: p.subs_count.get(),
+                }
+            })
+            .collect();
+        list.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.output.cmp(&b.output)));
+        list
     }
 
     pub fn teardown(&mut self) {
-        self.subs.clear();
-        for win in self.windows.drain(..) {
-            win.set_visible(false);
-            win.close();
+        let (bus, monitors_opt, sig_opt, focus_sub, drained): (
+            StateBus,
+            Option<gio::ListModel>,
+            Option<glib::SignalHandlerId>,
+            Option<SubscriptionId>,
+            Vec<WindowInstance>,
+        ) = {
+            let mut g = self.inner.borrow_mut();
+            let drained = g.instances.drain().map(|(_, v)| v).collect();
+            (
+                g.bus.clone(),
+                g.monitors_list.take(),
+                g.monitors_sig_id.take(),
+                g.focus_sub.take(),
+                drained,
+            )
+        };
+        if let (Some(list), Some(sig)) = (monitors_opt, sig_opt) {
+            list.disconnect(sig);
+        }
+        if let Some(id) = focus_sub {
+            bus.unsubscribe(id);
+        }
+        for inst in drained {
+            inst.teardown(&bus);
         }
     }
+}
+
+fn count_widgets(root: &gtk4::Widget) -> usize {
+    let mut count = 1usize;
+    let mut child = root.first_child();
+    while let Some(c) = child {
+        count += count_widgets(&c);
+        child = c.next_sibling();
+    }
+    count
 }
 
 impl Drop for CompiledRuntime {
@@ -67,29 +214,42 @@ struct IndicatorHook {
     indicator: SlidingIndicator,
     target_class: String,
     container: Rc<RefCell<Option<gtk4::Widget>>>,
+    sync_pending: Rc<Cell<bool>>,
 }
 
 impl IndicatorHook {
+    /// Coalesces indicator lookups to the next idle pass so per-row `class:active` updates
+    /// (e.g. workspace 1 losing `.active` before workspace 2 gains it) never momentarily
+    /// hide/reset the indicator and always slide smoothly in both directions.
     fn sync_container(&self) {
-        let Some(root) = self.container.borrow().clone() else {
+        if self.sync_pending.replace(true) {
             return;
-        };
-        if let Some(active) = find_widget_with_class(&root, &self.target_class) {
-            self.indicator.set_target(Some(&active), false);
-        } else {
-            self.indicator.set_target(None::<&gtk4::Widget>, false);
         }
+        let this = self.clone();
+        glib::idle_add_local_once(move || {
+            this.sync_pending.set(false);
+            let Some(root) = this.container.borrow().clone() else {
+                return;
+            };
+            if let Some(active) = find_widget_with_class(&root, &this.target_class) {
+                this.indicator.set_target(Some(&active), false);
+            } else {
+                this.indicator.set_target(None::<&gtk4::Widget>, false);
+            }
+        });
     }
 }
 
 fn find_widget_with_class(root: &gtk4::Widget, class_name: &str) -> Option<gtk4::Widget> {
     let mut cur = root.first_child();
     while let Some(child) = cur {
-        if child.has_css_class(class_name) {
-            return Some(child);
-        }
-        if let Some(nested) = find_widget_with_class(&child, class_name) {
-            return Some(nested);
+        if child.is_visible() {
+            if child.has_css_class(class_name) {
+                return Some(child);
+            }
+            if let Some(nested) = find_widget_with_class(&child, class_name) {
+                return Some(nested);
+            }
         }
         cur = child.next_sibling();
     }
@@ -101,7 +261,9 @@ type RowUpdaters = Rc<RefCell<Vec<Rc<dyn Fn()>>>>;
 struct CompileCtx {
     bus: StateBus,
     anim_cfg: AnimationsConfig,
+    image_max_cache_px: i32,
     locals: Vec<LocalRowBinding>,
+    local_state: Option<LocalStateStore>,
     subs: Rc<RefCell<SubscriptionGroup>>,
     row_updaters: Option<RowUpdaters>,
     indicator_hook: Option<IndicatorHook>,
@@ -109,11 +271,7 @@ struct CompileCtx {
 
 impl CompileCtx {
     fn make_scope(&self) -> EvalScope {
-        let mut scope = EvalScope::empty();
-        for b in &self.locals {
-            scope.set_local(b.var_name.clone(), b.value_cell.borrow().clone());
-        }
-        scope
+        scope_from_locals_and_state(&self.locals, self.local_state.as_ref())
     }
 
     fn local_names(&self) -> HashSet<String> {
@@ -135,7 +293,9 @@ impl CompileCtx {
         Self {
             bus: self.bus.clone(),
             anim_cfg: self.anim_cfg.clone(),
+            image_max_cache_px: self.image_max_cache_px,
             locals,
+            local_state: self.local_state.clone(),
             subs,
             row_updaters: Some(row_updaters),
             indicator_hook: self.indicator_hook.clone(),
@@ -146,15 +306,17 @@ impl CompileCtx {
         Self {
             bus: self.bus.clone(),
             anim_cfg: self.anim_cfg.clone(),
+            image_max_cache_px: self.image_max_cache_px,
             locals: self.locals.clone(),
+            local_state: self.local_state.clone(),
             subs: Rc::clone(&self.subs),
             row_updaters: self.row_updaters.clone(),
             indicator_hook: Some(hook),
         }
     }
 
-    /// Binds a reactive update closure to all global `StateBus` keys referenced by `keys`
-    /// AND registers it into `row_updaters` if it references any local `<for>` variable.
+    /// Binds a reactive update closure to global `StateBus` keys (frame-coalesced),
+    /// per-window `<state>` entries (`state.<name>`), AND local `<for>`/`<list>` row updaters.
     fn bind_keys(&self, keys: HashSet<String>, updater: impl Fn() + 'static) {
         let cb: Rc<dyn Fn()> = Rc::new(updater);
         cb();
@@ -162,7 +324,12 @@ impl CompileCtx {
         let local_names = self.local_names();
         let mut uses_local = false;
         let mut global_keys = Vec::new();
+        let mut state_keys = Vec::new();
         for k in keys {
+            if let Some(st_name) = k.strip_prefix("state.") {
+                state_keys.push(st_name.to_owned());
+                continue;
+            }
             let root = k.split('.').next().unwrap_or(k.as_str());
             if local_names.contains(root) {
                 uses_local = true;
@@ -171,9 +338,20 @@ impl CompileCtx {
             }
         }
 
+        if !state_keys.is_empty()
+            && let Some(ref ls) = self.local_state
+        {
+            for st_name in state_keys {
+                let cb_st = Rc::clone(&cb);
+                ls.subscribe(&st_name, move || cb_st());
+            }
+        }
+
         if !global_keys.is_empty() {
             let cb_bus = Rc::clone(&cb);
-            let ids = self.bus.subscribe_many(global_keys, move || cb_bus());
+            let ids = self
+                .bus
+                .subscribe_many_coalesced(global_keys, move || cb_bus());
             self.subs.borrow_mut().extend(ids);
         }
 
@@ -187,52 +365,177 @@ impl CompileCtx {
     fn snapshot_locals(&self) -> Vec<LocalRowBinding> {
         self.locals.clone()
     }
+
+    fn snapshot_local_state(&self) -> Option<LocalStateStore> {
+        self.local_state.clone()
+    }
 }
 
-/// Compiles all expanded `<window>` nodes into live GTK4 layer-shell windows bound to `bus`.
-pub fn compile_windows(
+fn active_display_monitors() -> (Vec<String>, HashMap<String, gdk::Monitor>) {
+    let mut names = Vec::new();
+    let mut map = HashMap::new();
+    if let Some(display) = gdk::Display::default() {
+        let list = display.monitors();
+        for i in 0..list.n_items() {
+            if let Some(mon) = list
+                .item(i)
+                .and_then(|obj| obj.downcast::<gdk::Monitor>().ok())
+            {
+                let conn = mon
+                    .connector()
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| format!("monitor-{i}"));
+                if let std::collections::hash_map::Entry::Vacant(e) = map.entry(conn) {
+                    names.push(e.key().clone());
+                    e.insert(mon);
+                }
+            }
+        }
+    }
+    (names, map)
+}
+
+fn reconcile_runtime_outputs(inner_rc: &Rc<RefCell<RuntimeInner>>) {
+    let (active_names, monitor_map) = active_display_monitors();
+    let (app, bus, anim_cfg, max_px, specs, focused_out) = {
+        let g = inner_rc.borrow();
+        let foc = g.bus.get("niri.focused_output").to_display_string();
+        (
+            g.app.clone(),
+            g.bus.clone(),
+            g.anim_cfg.clone(),
+            g.image_max_cache_px,
+            g.window_specs.clone(),
+            (!foc.is_empty()).then_some(foc),
+        )
+    };
+
+    let mut to_remove_insts = Vec::new();
+    let mut to_add_pairs = Vec::new();
+
+    {
+        let mut g = inner_rc.borrow_mut();
+        for (idx, el) in specs.iter().enumerate() {
+            let desired = resolve_target_outputs(
+                el.static_attr("output"),
+                &active_names,
+                focused_out.as_deref(),
+            );
+            let mounted: std::collections::BTreeSet<String> = g
+                .instances
+                .keys()
+                .filter(|(wi, _)| *wi == idx)
+                .map(|(_, o)| o.clone())
+                .collect();
+            let (add, rem) = diff_window_outputs(&mounted, &desired);
+            for o in rem {
+                if let Some(inst) = g.instances.remove(&(idx, o)) {
+                    to_remove_insts.push(inst);
+                }
+            }
+            for o in add {
+                to_add_pairs.push((idx, o));
+            }
+        }
+    }
+
+    for inst in to_remove_insts {
+        inst.teardown(&bus);
+    }
+
+    for (idx, out_name) in to_add_pairs {
+        let monitor_ref = monitor_map.get(&out_name);
+        if let Some(inst) = compile_window_instance(
+            &app,
+            &specs[idx],
+            &bus,
+            &anim_cfg,
+            max_px,
+            &out_name,
+            monitor_ref,
+        ) {
+            inner_rc.borrow_mut().instances.insert((idx, out_name), inst);
+        }
+    }
+}
+
+pub fn compile_windows_with_opts(
     app: &gtk4::Application,
     nodes: &[TemplateNode],
     bus: &StateBus,
     anim_cfg: &AnimationsConfig,
+    image_max_cache_px: i32,
 ) -> CompiledRuntime {
-    let subs = Rc::new(RefCell::new(SubscriptionGroup::new(bus.clone())));
+    let window_specs: Vec<ElementNode> = nodes
+        .iter()
+        .filter_map(|node| match node {
+            TemplateNode::Element(el) if el.tag == "window" => Some(el.clone()),
+            _ => None,
+        })
+        .collect();
+
+    let inner = Rc::new(RefCell::new(RuntimeInner {
+        app: app.clone(),
+        bus: bus.clone(),
+        anim_cfg: anim_cfg.clone(),
+        image_max_cache_px: image_max_cache_px.clamp(64, 1024),
+        window_specs,
+        instances: HashMap::new(),
+        monitors_list: None,
+        monitors_sig_id: None,
+        focus_sub: None,
+    }));
+
+    reconcile_runtime_outputs(&inner);
+
+    if let Some(display) = gdk::Display::default() {
+        let monitors = display.monitors();
+        let inner_weak = Rc::downgrade(&inner);
+        let sig = monitors.connect_items_changed(move |_, _, _, _| {
+            if let Some(rc) = inner_weak.upgrade() {
+                reconcile_runtime_outputs(&rc);
+            }
+        });
+        let mut g = inner.borrow_mut();
+        g.monitors_list = Some(monitors);
+        g.monitors_sig_id = Some(sig);
+    }
+
+    {
+        let inner_weak = Rc::downgrade(&inner);
+        let sub_id = bus.subscribe("niri.focused_output", move |_| {
+            if let Some(rc) = inner_weak.upgrade() {
+                reconcile_runtime_outputs(&rc);
+            }
+        });
+        inner.borrow_mut().focus_sub = Some(sub_id);
+    }
+
+    CompiledRuntime { inner }
+}
+
+fn compile_window_instance(
+    app: &gtk4::Application,
+    el: &ElementNode,
+    bus: &StateBus,
+    anim_cfg: &AnimationsConfig,
+    image_max_cache_px: i32,
+    output_name: &str,
+    monitor: Option<&gdk::Monitor>,
+) -> Option<WindowInstance> {
+    let win_subs = Rc::new(RefCell::new(SubscriptionGroup::new(bus.clone())));
     let ctx = CompileCtx {
         bus: bus.clone(),
         anim_cfg: anim_cfg.clone(),
+        image_max_cache_px,
         locals: Vec::new(),
-        subs: Rc::clone(&subs),
+        local_state: None,
+        subs: Rc::clone(&win_subs),
         row_updaters: None,
         indicator_hook: None,
     };
 
-    let mut windows = Vec::new();
-    for node in nodes {
-        if let TemplateNode::Element(el) = node
-            && el.tag == "window"
-            && let Some(win) = compile_window(app, el, &ctx)
-        {
-            windows.push(win);
-        }
-    }
-
-    // Move ownership of SubscriptionGroup out of Rc<RefCell> cleanly.
-    let owned_subs = std::mem::replace(
-        &mut *subs.borrow_mut(),
-        SubscriptionGroup::new(bus.clone()),
-    );
-    CompiledRuntime {
-        windows,
-        subs: owned_subs,
-    }
-}
-
-fn compile_window(
-    app: &gtk4::Application,
-    el: &ElementNode,
-    ctx: &CompileCtx,
-) -> Option<gtk4::ApplicationWindow> {
-    let name = el.static_attr("name").unwrap_or("ashell-widget");
+    let name = el.static_attr("name").unwrap_or("shellie-widget");
     let layer = match el.static_attr("layer").unwrap_or("top") {
         "background" => Layer::Background,
         "bottom" => Layer::Bottom,
@@ -245,105 +548,525 @@ fn compile_window(
         _ => KeyboardMode::None,
     };
     let exclusive = parse_bool_attr(el.static_attr("exclusive"), false);
+    let overlay_group = parse_bool_attr(el.static_attr("overlay-group"), false);
+    let lazy_mount = parse_bool_attr(el.static_attr("lazy-mount"), overlay_group);
 
     let window = gtk4::ApplicationWindow::builder()
         .application(app)
         .title(name)
-        .css_classes(["ashell-window", "ashell-dsl-window"])
+        .css_classes(["shellie-window", "shellie-dsl-window"])
         .build();
 
     window.init_layer_shell();
+    if let Some(mon) = monitor {
+        window.set_monitor(Some(mon));
+    }
     window.set_namespace(Some(name));
     window.set_layer(layer);
-
-    if let Some(anchor_str) = el.static_attr("anchor") {
-        for tok in anchor_str.split_whitespace() {
-            match tok {
-                "top" => window.set_anchor(Edge::Top, true),
-                "bottom" => window.set_anchor(Edge::Bottom, true),
-                "left" => window.set_anchor(Edge::Left, true),
-                "right" => window.set_anchor(Edge::Right, true),
-                _ => {}
-            }
-        }
-    }
 
     let uniform_margin = el
         .static_attr("margin")
         .and_then(|s| s.parse::<i32>().ok())
         .unwrap_or(0);
-    window.set_margin(
-        Edge::Top,
-        el.static_attr("margin-top")
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(uniform_margin),
-    );
-    window.set_margin(
-        Edge::Bottom,
-        el.static_attr("margin-bottom")
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(uniform_margin),
-    );
-    window.set_margin(
-        Edge::Left,
-        el.static_attr("margin-left")
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(uniform_margin),
-    );
-    window.set_margin(
-        Edge::Right,
-        el.static_attr("margin-right")
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(uniform_margin),
-    );
+    let base_mt = el
+        .static_attr("margin-top")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(uniform_margin);
+    let base_mb = el
+        .static_attr("margin-bottom")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(uniform_margin);
+    let base_ml = el
+        .static_attr("margin-left")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(uniform_margin);
+    let base_mr = el
+        .static_attr("margin-right")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(uniform_margin);
 
+    let use_backdrop = overlay_group;
+    let panel_slot: Option<gtk4::Box> = if use_backdrop {
+        window.set_anchor(Edge::Top, true);
+        window.set_anchor(Edge::Bottom, true);
+        window.set_anchor(Edge::Left, true);
+        window.set_anchor(Edge::Right, true);
+        window.set_margin(Edge::Top, 0);
+        window.set_margin(Edge::Bottom, 0);
+        window.set_margin(Edge::Left, 0);
+        window.set_margin(Edge::Right, 0);
+
+        let (panel_halign, panel_valign) = parse_anchor_align(el.static_attr("anchor"));
+        let root_overlay = gtk4::Overlay::new();
+        let backdrop = gtk4::Box::builder()
+            .hexpand(true)
+            .vexpand(true)
+            .css_classes(["panel-backdrop"])
+            .build();
+        let dismiss = gtk4::GestureClick::builder().button(0).build();
+        let bus_dismiss = bus.clone();
+        dismiss.connect_pressed(move |_, _, _, _| {
+            let _ = bus_dismiss.dispatch("overlay.close", &[]);
+        });
+        backdrop.add_controller(dismiss);
+        root_overlay.set_child(Some(&backdrop));
+
+        let slot = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .halign(panel_halign)
+            .valign(panel_valign)
+            .margin_top(base_mt)
+            .margin_bottom(base_mb)
+            .margin_start(base_ml)
+            .margin_end(base_mr)
+            .build();
+        root_overlay.add_overlay(&slot);
+        window.set_child(Some(&root_overlay));
+        Some(slot)
+    } else {
+        if let Some(anchor_str) = el.static_attr("anchor") {
+            for tok in anchor_str.split_whitespace() {
+                match tok {
+                    "top" => window.set_anchor(Edge::Top, true),
+                    "bottom" => window.set_anchor(Edge::Bottom, true),
+                    "left" => window.set_anchor(Edge::Left, true),
+                    "right" => window.set_anchor(Edge::Right, true),
+                    _ => {}
+                }
+            }
+        }
+        window.set_margin(Edge::Top, base_mt);
+        window.set_margin(Edge::Bottom, base_mb);
+        window.set_margin(Edge::Left, base_ml);
+        window.set_margin(Edge::Right, base_mr);
+        None
+    };
+
+    // Extract `<state>` and `<bind>` declarations from direct window children.
+    let mut state_decls = Vec::new();
+    let mut bind_decls = Vec::new();
+    let mut ui_children = Vec::new();
+    for ch in &el.children {
+        match ch {
+            TemplateNode::State {
+                name: st_name,
+                default_expr,
+                persist,
+                ..
+            } => state_decls.push(StateDecl {
+                name: st_name.clone(),
+                default_expr: default_expr.clone(),
+                persist: *persist,
+            }),
+            TemplateNode::Bind { key, action, pos } => {
+                bind_decls.push((key.clone(), action.clone(), pos.clone()));
+            }
+            other => ui_children.push(other.clone()),
+        }
+    }
+    let local_state = LocalStateStore::new(name, &state_decls, bus, default_ui_state_path());
+
+    // Scoped `$output` and per-monitor `bar.edge` / `bar.size` locals.
+    let bar_edge_cell = Rc::new(RefCell::new(bus.get("bar.edge")));
+    let bar_size_cell = Rc::new(RefCell::new(bus.get("bar.size")));
+    let window_locals = vec![
+        LocalRowBinding {
+            var_name: "$output".to_owned(),
+            value_cell: Rc::new(RefCell::new(Value::String(output_name.to_owned()))),
+        },
+        LocalRowBinding {
+            var_name: "bar.edge".to_owned(),
+            value_cell: Rc::clone(&bar_edge_cell),
+        },
+        LocalRowBinding {
+            var_name: "bar.size".to_owned(),
+            value_cell: Rc::clone(&bar_size_cell),
+        },
+    ];
+
+    let bar_edge_key = if output_name.is_empty() {
+        "bar.edge".to_owned()
+    } else {
+        format!("bar.by_output.{output_name}.edge")
+    };
+    let bar_size_key = if output_name.is_empty() {
+        "bar.size".to_owned()
+    } else {
+        format!("bar.by_output.{output_name}.size")
+    };
+    let read_bar_geom = {
+        let bus_g = bus.clone();
+        let ek = bar_edge_key.clone();
+        let sk = bar_size_key.clone();
+        Rc::new(move || -> (String, i32) {
+            let e_val = bus_g.get(&ek);
+            let edge = if e_val.is_null() {
+                bus_g.get("bar.edge").to_display_string()
+            } else {
+                e_val.to_display_string()
+            };
+            let s_val = bus_g.get(&sk);
+            let size = if s_val.is_null() {
+                bus_g.get("bar.size").as_i64().unwrap_or(0)
+            } else {
+                s_val.as_i64().unwrap_or(0)
+            };
+            (edge, size.max(0) as i32)
+        })
+    };
+
+    // Keep local `bar.edge`/`bar.size` synced for this monitor.
+    {
+        let rbg = Rc::clone(&read_bar_geom);
+        let ec = Rc::clone(&bar_edge_cell);
+        let sc = Rc::clone(&bar_size_cell);
+        let keys = [
+            bar_edge_key.clone(),
+            bar_size_key.clone(),
+            "bar.edge".to_owned(),
+            "bar.size".to_owned(),
+        ]
+        .into_iter()
+        .collect();
+        ctx.bind_keys(keys, move || {
+            let (e, s) = rbg();
+            *ec.borrow_mut() = Value::String(e);
+            *sc.borrow_mut() = Value::Int(i64::from(s));
+        });
+    }
+
+    // Automatic root state classes (`.dark`/`.light`, `.power-saver`, `.reduce-motion`).
+    {
+        let win_cls = window.clone();
+        let bus_cls = ctx.bus.clone();
+        let keys = ["theme.is_dark", "power.profile", "config.animations.reduce_motion"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        ctx.bind_keys(keys, move || {
+            let dark = bus_cls.get("theme.is_dark").is_truthy();
+            let power_saver = bus_cls.get("power.profile").to_display_string() == "power-saver";
+            let reduce_motion = bus_cls.get("config.animations.reduce_motion").is_truthy();
+            crate::ui::css::apply_root_state_classes(&win_cls, dark, power_saver, reduce_motion);
+        });
+    }
+
+    // Offset only the margin facing this monitor's active bar when `follow-bar="true"`.
+    if parse_bool_attr(el.static_attr("follow-bar"), false) {
+        let bar_gap = el
+            .static_attr("bar-gap")
+            .and_then(|s| s.parse::<i32>().ok())
+            .unwrap_or(8)
+            .clamp(0, 64);
+        let win_fb = window.clone();
+        let slot_fb = panel_slot.clone();
+        let rbg = Rc::clone(&read_bar_geom);
+        let keys = [
+            bar_edge_key.clone(),
+            bar_size_key.clone(),
+            "bar.edge".to_owned(),
+            "bar.size".to_owned(),
+        ]
+        .into_iter()
+        .collect();
+        ctx.bind_keys(keys, move || {
+            let (edge, size) = rbg();
+            let (mt, mb, ml, mr) =
+                compute_follow_bar_margins((base_mt, base_mb, base_ml, base_mr), &edge, size, bar_gap);
+            if let Some(ref slot) = slot_fb {
+                slot.set_margin_top(mt);
+                slot.set_margin_bottom(mb);
+                slot.set_margin_start(ml);
+                slot.set_margin_end(mr);
+            } else {
+                win_fb.set_margin(Edge::Top, mt);
+                win_fb.set_margin(Edge::Bottom, mb);
+                win_fb.set_margin(Edge::Left, ml);
+                win_fb.set_margin(Edge::Right, mr);
+            }
+        });
+    }
+
+    let is_bar = exclusive && infer_bar_edge(el.static_attr("anchor")).is_some();
     if exclusive {
         window.auto_exclusive_zone_enable();
+        if let Some(edge) = infer_bar_edge(el.static_attr("anchor")) {
+            let bus_bar = ctx.bus.clone();
+            let out_bar = output_name.to_owned();
+            let extra_margin = match edge {
+                "top" => base_mt,
+                "bottom" => base_mb,
+                "left" => base_ml,
+                "right" => base_mr,
+                _ => 0,
+            };
+            let win_bar = window.clone();
+            window.connect_map(move |w| {
+                let thickness = if edge == "left" || edge == "right" {
+                    w.width().max(34)
+                } else {
+                    w.height().max(34)
+                };
+                super::bridge::publish_bar_geometry_for_output(
+                    &bus_bar,
+                    &out_bar,
+                    edge,
+                    thickness + extra_margin,
+                );
+            });
+            let bus_bar_tick = ctx.bus.clone();
+            let out_bar_tick = output_name.to_owned();
+            glib::idle_add_local_once(move || {
+                if win_bar.is_mapped() {
+                    let thickness = if edge == "left" || edge == "right" {
+                        win_bar.width()
+                    } else {
+                        win_bar.height()
+                    };
+                    if thickness > 0 {
+                        super::bridge::publish_bar_geometry_for_output(
+                            &bus_bar_tick,
+                            &out_bar_tick,
+                            edge,
+                            thickness + extra_margin,
+                        );
+                    }
+                }
+            });
+        }
     } else {
         window.set_exclusive_zone(0);
     }
 
-    let content = compile_single_child(&el.children, ctx);
+    // Attach `<bind key="..." action="...">` via `gtk4::EventControllerKey`.
+    for (key_raw, action_raw, pos) in bind_decls {
+        let parsed_key = match parse_key_binding(&key_raw) {
+            Ok(pk) => pk,
+            Err(err) => {
+                eprintln!("shellie: {pos}: {err}");
+                continue;
+            }
+        };
+        let action_expr = match Expr::parse(&action_raw) {
+            Ok(e) => e,
+            Err(err) => {
+                eprintln!("shellie: {pos}: aksi <bind> tidak valid: {err}");
+                continue;
+            }
+        };
+        let ctrl = gtk4::EventControllerKey::new();
+        if parsed_key.use_capture_phase() {
+            ctrl.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        }
+        let bus_k = bus.clone();
+        let locals_k = window_locals.clone();
+        let ls_k = local_state.clone();
+        ctrl.connect_key_pressed(move |_, key, _, mods| {
+            if parsed_key.matches(key, mods) {
+                let scope = scope_from_locals_and_state(&locals_k, Some(&ls_k));
+                if let Err(err) = action_expr.exec(&bus_k, &scope) {
+                    eprintln!("shellie: <bind> error: {err}");
+                }
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        window.add_controller(ctrl);
+    }
 
-    let anim_in_raw = el.static_attr("anim-in");
-    let anim_out_raw = el.static_attr("anim-out");
+    let anim_in_raw = el.static_attr("anim-in").map(str::to_owned);
+    let anim_out_raw = el.static_attr("anim-out").map(str::to_owned);
     let has_anim = anim_in_raw.is_some() || anim_out_raw.is_some();
 
     let anim_box = if has_anim {
         let ab = AnimBox::new();
-        let open_spec = anim_in_raw
-            .map(|s| parse_inline_anim_spec(s, false, &ctx.anim_cfg))
-            .unwrap_or_else(|| ctx.anim_cfg.resolve_panel("default", false, 0.5).open);
-        let close_spec = anim_out_raw
-            .map(|s| parse_inline_anim_spec(s, true, &ctx.anim_cfg))
-            .unwrap_or_else(|| ctx.anim_cfg.resolve_panel("default", false, 0.5).close);
+        let in_is_auto = anim_in_raw
+            .as_deref()
+            .is_some_and(|s| s.trim().eq_ignore_ascii_case("bar-auto"));
+        let out_is_auto = anim_out_raw
+            .as_deref()
+            .is_some_and(|s| s.trim().eq_ignore_ascii_case("bar-auto"));
+        let (init_edge, _) = read_bar_geom();
+        let open_spec = if in_is_auto {
+            resolve_bar_auto_anim(&init_edge, false, anim_cfg)
+        } else {
+            anim_in_raw
+                .as_deref()
+                .map(|s| parse_inline_anim_spec(s, false, anim_cfg))
+                .unwrap_or_else(|| anim_cfg.resolve_panel("default", false, 0.5).open)
+        };
+        let close_spec = if out_is_auto {
+            resolve_bar_auto_anim(&init_edge, true, anim_cfg)
+        } else {
+            anim_out_raw
+                .as_deref()
+                .map(|s| parse_inline_anim_spec(s, true, anim_cfg))
+                .unwrap_or_else(|| anim_cfg.resolve_panel("default", false, 0.5).close)
+        };
         ab.set_panel_anim(ResolvedPanelAnim {
             open: open_spec,
             close: close_spec,
-            speed_multiplier: ctx.anim_cfg.speed_multiplier,
+            speed_multiplier: anim_cfg.speed_multiplier,
         });
-        if let Some(ref c) = content {
-            ab.set_child(Some(c));
+        if in_is_auto || out_is_auto {
+            let ab_dyn = ab.clone();
+            let rbg = Rc::clone(&read_bar_geom);
+            let cfg_dyn = anim_cfg.clone();
+            let in_raw = anim_in_raw.clone();
+            let out_raw = anim_out_raw.clone();
+            let keys = [bar_edge_key.clone(), "bar.edge".to_owned()]
+                .into_iter()
+                .collect();
+            ctx.bind_keys(keys, move || {
+                let (edge, _) = rbg();
+                let open = if in_is_auto {
+                    resolve_bar_auto_anim(&edge, false, &cfg_dyn)
+                } else {
+                    in_raw
+                        .as_deref()
+                        .map(|s| parse_inline_anim_spec(s, false, &cfg_dyn))
+                        .unwrap_or_else(|| cfg_dyn.resolve_panel("default", false, 0.5).open)
+                };
+                let close = if out_is_auto {
+                    resolve_bar_auto_anim(&edge, true, &cfg_dyn)
+                } else {
+                    out_raw
+                        .as_deref()
+                        .map(|s| parse_inline_anim_spec(s, true, &cfg_dyn))
+                        .unwrap_or_else(|| cfg_dyn.resolve_panel("default", false, 0.5).close)
+                };
+                ab_dyn.set_panel_anim(ResolvedPanelAnim {
+                    open,
+                    close,
+                    speed_multiplier: cfg_dyn.speed_multiplier,
+                });
+            });
         }
-        window.set_child(Some(&ab));
+        if let Some(ref slot) = panel_slot {
+            slot.append(&ab);
+        } else {
+            window.set_child(Some(&ab));
+        }
         Some(ab)
     } else {
-        if let Some(ref c) = content {
-            window.set_child(Some(c));
-        }
         None
     };
 
-    apply_universal_attrs(window.upcast_ref(), el, ctx, false);
+    let tracker = Rc::new(WindowPerfTracker {
+        name: name.to_owned(),
+        output: output_name.to_owned(),
+        mounted: Cell::new(false),
+        root_widget: RefCell::new(None),
+        subs_count: Cell::new(0),
+    });
+    let child_subs_slot: Rc<RefCell<Option<SubscriptionGroup>>> = Rc::new(RefCell::new(None));
+
+    let bus_mount = ctx.bus.clone();
+    let anim_mount = ctx.anim_cfg.clone();
+    let max_px = ctx.image_max_cache_px;
+    let win_mount = window.clone();
+    let slot_mount = panel_slot.clone();
+    let ab_mount = anim_box.clone();
+    let subs_slot_m = Rc::clone(&child_subs_slot);
+    let tracker_m = Rc::clone(&tracker);
+    let locals_mount = window_locals.clone();
+    let ls_mount = local_state.clone();
+    let mount_children = Rc::new(move || {
+        if tracker_m.mounted.get() {
+            return;
+        }
+        let child_subs = Rc::new(RefCell::new(SubscriptionGroup::new(bus_mount.clone())));
+        let child_ctx = CompileCtx {
+            bus: bus_mount.clone(),
+            anim_cfg: anim_mount.clone(),
+            image_max_cache_px: max_px,
+            locals: locals_mount.clone(),
+            local_state: Some(ls_mount.clone()),
+            subs: Rc::clone(&child_subs),
+            row_updaters: None,
+            indicator_hook: None,
+        };
+        let built = compile_single_child(&ui_children, &child_ctx);
+        let owned = std::mem::replace(
+            &mut *child_subs.borrow_mut(),
+            SubscriptionGroup::new(bus_mount.clone()),
+        );
+        tracker_m.subs_count.set(owned.len());
+        *subs_slot_m.borrow_mut() = Some(owned);
+        if let Some(ref c) = built {
+            *tracker_m.root_widget.borrow_mut() = Some(c.downgrade());
+            if let Some(ref ab) = ab_mount {
+                ab.set_child(Some(c));
+            } else if let Some(ref slot) = slot_mount {
+                while let Some(prev) = slot.first_child() {
+                    slot.remove(&prev);
+                }
+                slot.append(c);
+            } else {
+                win_mount.set_child(Some(c));
+            }
+        }
+        tracker_m.mounted.set(true);
+    });
+
+    let win_unmount = window.clone();
+    let slot_unmount = panel_slot;
+    let ab_unmount = anim_box.clone();
+    let subs_slot_u = Rc::clone(&child_subs_slot);
+    let tracker_u = Rc::clone(&tracker);
+    let ls_unmount = local_state.clone();
+    let unmount_children = Rc::new(move || {
+        if !tracker_u.mounted.replace(false) {
+            return;
+        }
+        ls_unmount.clear_listeners();
+        ls_unmount.reset_ephemeral();
+        gtk4::prelude::GtkWindowExt::set_focus(&win_unmount, None::<&gtk4::Widget>);
+        if let Some(ref ab) = ab_unmount {
+            ab.set_child(None::<&gtk4::Widget>);
+        } else if let Some(ref slot) = slot_unmount {
+            while let Some(prev) = slot.first_child() {
+                slot.remove(&prev);
+            }
+        } else {
+            win_unmount.set_child(None::<&gtk4::Widget>);
+        }
+        *tracker_u.root_widget.borrow_mut() = None;
+        tracker_u.subs_count.set(0);
+        drop(subs_slot_u.borrow_mut().take());
+    });
+
+    let win_ctx = CompileCtx {
+        bus: ctx.bus.clone(),
+        anim_cfg: ctx.anim_cfg.clone(),
+        image_max_cache_px: ctx.image_max_cache_px,
+        locals: window_locals,
+        local_state: Some(local_state.clone()),
+        subs: Rc::clone(&ctx.subs),
+        row_updaters: None,
+        indicator_hook: None,
+    };
+    apply_universal_attrs(window.upcast_ref(), el, &win_ctx, false);
 
     if let Some(visible_raw) = el.static_attr("visible")
         && let Ok(vis_expr) = Expr::parse(visible_raw.trim())
     {
+        if !lazy_mount {
+            mount_children();
+        }
         if let Some(ref ab) = anim_box {
             let win_closed = window.clone();
+            let unmount_cb = Rc::clone(&unmount_children);
+            let ls_closed = local_state.clone();
+            let do_lazy = lazy_mount;
             ab.set_on_closed(move || {
                 win_closed.set_keyboard_mode(KeyboardMode::None);
                 win_closed.set_visible(false);
+                if do_lazy {
+                    unmount_cb();
+                } else {
+                    ls_closed.reset_ephemeral();
+                }
             });
             ab.snap_closed();
         }
@@ -352,14 +1075,17 @@ fn compile_window(
 
         let keys = vis_expr.referenced_keys();
         let bus = ctx.bus.clone();
-        let locals = ctx.snapshot_locals();
+        let locals = win_ctx.snapshot_locals();
+        let ls_vis = local_state.clone();
         let win_cb = window.clone();
         let ab_cb = anim_box.clone();
+        let mount_cb = Rc::clone(&mount_children);
+        let unmount_cb = Rc::clone(&unmount_children);
         let last_vis = Rc::new(Cell::new(false));
         let initialized = Rc::new(Cell::new(false));
 
-        ctx.bind_keys(keys, move || {
-            let scope = scope_from_locals(&locals);
+        win_ctx.bind_keys(keys, move || {
+            let scope = scope_from_locals_and_state(&locals, Some(&ls_vis));
             let show = vis_expr
                 .eval(&bus, &scope)
                 .map(|v| v.is_truthy())
@@ -370,6 +1096,9 @@ fn compile_window(
                 return;
             }
             if show {
+                if lazy_mount {
+                    mount_cb();
+                }
                 win_cb.set_keyboard_mode(keyboard);
                 win_cb.set_visible(true);
                 if let Some(ref ab) = ab_cb {
@@ -380,15 +1109,24 @@ fn compile_window(
                     ab.snap_closed();
                     win_cb.set_keyboard_mode(KeyboardMode::None);
                     win_cb.set_visible(false);
+                    if lazy_mount {
+                        unmount_cb();
+                    }
                 } else {
                     ab.close();
                 }
             } else {
                 win_cb.set_keyboard_mode(KeyboardMode::None);
                 win_cb.set_visible(false);
+                if lazy_mount {
+                    unmount_cb();
+                } else {
+                    ls_vis.reset_ephemeral();
+                }
             }
         });
     } else {
+        mount_children();
         window.set_keyboard_mode(keyboard);
         window.present();
         if let Some(ref ab) = anim_box {
@@ -397,7 +1135,19 @@ fn compile_window(
         }
     }
 
-    Some(window)
+    let owned_win_subs = std::mem::replace(
+        &mut *win_subs.borrow_mut(),
+        SubscriptionGroup::new(bus.clone()),
+    );
+    Some(WindowInstance {
+        window,
+        window_subs: owned_win_subs,
+        child_subs: child_subs_slot,
+        local_state,
+        tracker,
+        is_bar,
+        output: output_name.to_owned(),
+    })
 }
 
 fn compile_single_child(children: &[TemplateNode], ctx: &CompileCtx) -> Option<gtk4::Widget> {
@@ -422,7 +1172,10 @@ fn compile_single_child(children: &[TemplateNode], ctx: &CompileCtx) -> Option<g
 
 fn compile_node_standalone(node: &TemplateNode, ctx: &CompileCtx) -> Option<gtk4::Widget> {
     match node {
-        TemplateNode::Source(_) | TemplateNode::Slot { .. } => None,
+        TemplateNode::Source(_)
+        | TemplateNode::Slot { .. }
+        | TemplateNode::State { .. }
+        | TemplateNode::Bind { .. } => None,
         TemplateNode::Element(el) => compile_element(el, ctx),
         TemplateNode::If { test, children, .. } => {
             let child_widget = compile_single_child(children, ctx)?;
@@ -450,6 +1203,21 @@ fn compile_node_standalone(node: &TemplateNode, ctx: &CompileCtx) -> Option<gtk4
             );
             Some(wrapper.upcast())
         }
+        TemplateNode::List {
+            item_var,
+            list_expr,
+            key_expr,
+            item_height,
+            children,
+            ..
+        } => Some(compile_virtual_list(
+            item_var,
+            list_expr,
+            key_expr.as_ref(),
+            *item_height,
+            children,
+            ctx,
+        )),
     }
 }
 
@@ -601,6 +1369,13 @@ fn compile_element(el: &ElementNode, ctx: &CompileCtx) -> Option<gtk4::Widget> {
         "switch" => compile_switch(el, ctx),
         "entry" => compile_entry(el, ctx),
         "progress" => compile_progress(el, ctx),
+        "separator" => {
+            let orientation = match el.static_attr("orientation").unwrap_or("horizontal") {
+                "vertical" => gtk4::Orientation::Vertical,
+                _ => gtk4::Orientation::Horizontal,
+            };
+            gtk4::Separator::new(orientation).upcast()
+        }
         _ => return None,
     };
 
@@ -679,6 +1454,7 @@ fn compile_overlay(el: &ElementNode, ctx: &CompileCtx) -> gtk4::Widget {
             indicator: indicator.clone(),
             target_class,
             container: Rc::clone(&container_cell),
+            sync_pending: Rc::new(Cell::new(false)),
         };
         let child_ctx = ctx.with_indicator(hook.clone());
 
@@ -738,6 +1514,7 @@ fn compile_standalone_indicator(el: &ElementNode, ctx: &CompileCtx) -> gtk4::Wid
         indicator: ind.clone(),
         target_class,
         container: Rc::clone(&container_cell),
+        sync_pending: Rc::new(Cell::new(false)),
     };
     let child_ctx = ctx.with_indicator(hook.clone());
     if let Some(content) = compile_single_child(&el.children, &child_ctx) {
@@ -788,11 +1565,12 @@ fn compile_anim_container(el: &ElementNode, ctx: &CompileCtx) -> gtk4::Widget {
         let keys = vis_expr.referenced_keys();
         let bus = ctx.bus.clone();
         let locals = ctx.snapshot_locals();
+        let ls = ctx.snapshot_local_state();
         let ab_cb = ab.clone();
         let last = Rc::new(Cell::new(false));
         let initialized = Rc::new(Cell::new(false));
         ctx.bind_keys(keys, move || {
-            let scope = scope_from_locals(&locals);
+            let scope = scope_from_locals_and_state(&locals, ls.as_ref());
             let show = vis_expr
                 .eval(&bus, &scope)
                 .map(|v| v.is_truthy())
@@ -883,9 +1661,13 @@ fn compile_image(el: &ElementNode, ctx: &CompileCtx) -> gtk4::Widget {
         .static_attr("height")
         .and_then(|s| s.parse::<i32>().ok())
         .unwrap_or(-1);
+    let max_cache_px = ctx.image_max_cache_px;
+    let gen_guard = Arc::new(AtomicU64::new(0));
     if let Some(src_attr) = el.attr("src") {
         let pic_cb = pic.clone();
+        let gen_cb = Arc::clone(&gen_guard);
         bind_attr_string(src_attr, ctx, move |src| {
+            let gen_id = gen_cb.fetch_add(1, Ordering::AcqRel) + 1;
             let trimmed = src.trim();
             let local_path = trimmed
                 .strip_prefix("file://")
@@ -893,7 +1675,22 @@ fn compile_image(el: &ElementNode, ctx: &CompileCtx) -> gtk4::Widget {
                 .unwrap_or_else(|| trimmed.to_owned());
             if !trimmed.is_empty() && Path::new(&local_path).is_file() {
                 pic_cb.set_size_request(req_w, req_h);
-                pic_cb.set_filename(Some(&local_path));
+                let scale = pic_cb.scale_factor().max(1);
+                let pic_ready = pic_cb.clone();
+                image_cache::load_downsampled_texture(
+                    image_cache::ImageLoadRequest {
+                        path: PathBuf::from(local_path),
+                        req_w,
+                        req_h,
+                        scale_factor: scale,
+                        max_cache_px,
+                        gen_guard: Arc::clone(&gen_cb),
+                        expected_gen: gen_id,
+                    },
+                    move |opt_tex| {
+                        pic_ready.set_paintable(opt_tex.as_ref());
+                    },
+                );
             } else {
                 pic_cb.set_paintable(None::<&gdk::Paintable>);
                 pic_cb.set_size_request(0, 0);
@@ -919,9 +1716,10 @@ fn compile_button(el: &ElementNode, ctx: &CompileCtx) -> gtk4::Widget {
         let keys = expr.referenced_keys();
         let bus = ctx.bus.clone();
         let locals = ctx.snapshot_locals();
+        let ls = ctx.snapshot_local_state();
         let btn_cb = btn.clone();
         ctx.bind_keys(keys, move || {
-            let scope = scope_from_locals(&locals);
+            let scope = scope_from_locals_and_state(&locals, ls.as_ref());
             let disabled = expr
                 .eval(&bus, &scope)
                 .map(|v| v.is_truthy())
@@ -934,12 +1732,13 @@ fn compile_button(el: &ElementNode, ctx: &CompileCtx) -> gtk4::Widget {
         if ev_name == "click" {
             let bus = ctx.bus.clone();
             let locals = ctx.snapshot_locals();
+            let ls = ctx.snapshot_local_state();
             let expr_c = expr.clone();
             btn.connect_clicked(move |b| {
                 record_clicked_widget(b.upcast_ref());
-                let scope = scope_from_locals(&locals);
+                let scope = scope_from_locals_and_state(&locals, ls.as_ref());
                 if let Err(err) = expr_c.exec(&bus, &scope) {
-                    eprintln!("ashell: on:click error: {err}");
+                    eprintln!("shellie: on:click error: {err}");
                 }
             });
         }
@@ -1049,13 +1848,14 @@ fn compile_slider(el: &ElementNode, ctx: &CompileCtx) -> gtk4::Widget {
         let keys = expr.referenced_keys();
         let bus = ctx.bus.clone();
         let locals = ctx.snapshot_locals();
+        let ls = ctx.snapshot_local_state();
         let scale_cb = scale.clone();
         let sync_cb = Rc::clone(&sync);
         ctx.bind_keys(keys, move || {
             if sync_cb.is_user_active() {
                 return;
             }
-            let scope = scope_from_locals(&locals);
+            let scope = scope_from_locals_and_state(&locals, ls.as_ref());
             if let Ok(v) = expr.eval(&bus, &scope)
                 && let Some(num) = v.as_f64()
             {
@@ -1069,12 +1869,13 @@ fn compile_slider(el: &ElementNode, ctx: &CompileCtx) -> gtk4::Widget {
     if let Some((_, on_change)) = el.events.iter().find(|(n, _)| n == "change") {
         let bus = ctx.bus.clone();
         let locals = ctx.snapshot_locals();
+        let ls = ctx.snapshot_local_state();
         let expr_c = on_change.clone();
         let send: Rc<dyn Fn(f64)> = Rc::new(move |val| {
-            let mut scope = scope_from_locals(&locals);
+            let mut scope = scope_from_locals_and_state(&locals, ls.as_ref());
             scope.set_event_value(Value::Float(val));
             if let Err(err) = expr_c.exec(&bus, &scope) {
-                eprintln!("ashell: on:change error: {err}");
+                eprintln!("shellie: on:change error: {err}");
             }
         });
         let sync_ch = Rc::clone(&sync);
@@ -1099,10 +1900,11 @@ fn compile_switch(el: &ElementNode, ctx: &CompileCtx) -> gtk4::Widget {
         let keys = expr.referenced_keys();
         let bus = ctx.bus.clone();
         let locals = ctx.snapshot_locals();
+        let ls = ctx.snapshot_local_state();
         let sw_cb = sw.clone();
         let sync_cb = Rc::clone(&syncing);
         ctx.bind_keys(keys, move || {
-            let scope = scope_from_locals(&locals);
+            let scope = scope_from_locals_and_state(&locals, ls.as_ref());
             let active = expr
                 .eval(&bus, &scope)
                 .map(|v| v.is_truthy())
@@ -1118,16 +1920,17 @@ fn compile_switch(el: &ElementNode, ctx: &CompileCtx) -> gtk4::Widget {
     if let Some((_, on_toggle)) = el.events.iter().find(|(n, _)| n == "toggle") {
         let bus = ctx.bus.clone();
         let locals = ctx.snapshot_locals();
+        let ls = ctx.snapshot_local_state();
         let expr_c = on_toggle.clone();
         let sync_ev = Rc::clone(&syncing);
         sw.connect_state_set(move |_, active| {
             if sync_ev.get() {
                 return glib::Propagation::Proceed;
             }
-            let mut scope = scope_from_locals(&locals);
+            let mut scope = scope_from_locals_and_state(&locals, ls.as_ref());
             scope.set_event_value(Value::Bool(active));
             if let Err(err) = expr_c.exec(&bus, &scope) {
-                eprintln!("ashell: on:toggle error: {err}");
+                eprintln!("shellie: on:toggle error: {err}");
             }
             glib::Propagation::Proceed
         });
@@ -1143,8 +1946,19 @@ fn compile_entry(el: &ElementNode, ctx: &CompileCtx) -> gtk4::Widget {
     if let Some(ph) = el.static_attr("placeholder") {
         entry.set_placeholder_text(Some(ph));
     }
-    if parse_bool_attr(el.static_attr("password"), false) {
+    let is_password = parse_bool_attr(el.static_attr("password"), false);
+    if is_password {
         entry.set_visibility(false);
+    }
+    if parse_bool_attr(el.static_attr("autofocus"), false) {
+        entry.connect_map(|w| {
+            let weak = w.downgrade();
+            glib::idle_add_local_once(move || {
+                if let Some(target) = weak.upgrade() {
+                    target.grab_focus();
+                }
+            });
+        });
     }
 
     if let Some(text_attr) = el.attr("text") {
@@ -1164,28 +1978,33 @@ fn compile_entry(el: &ElementNode, ctx: &CompileCtx) -> gtk4::Widget {
             "change" => {
                 let bus = ctx.bus.clone();
                 let locals = ctx.snapshot_locals();
+                let ls = ctx.snapshot_local_state();
                 let expr_c = expr.clone();
                 let sync_ev = Rc::clone(&syncing);
                 entry.connect_changed(move |e| {
                     if sync_ev.get() {
                         return;
                     }
-                    let mut scope = scope_from_locals(&locals);
+                    let mut scope = scope_from_locals_and_state(&locals, ls.as_ref());
                     scope.set_event_value(Value::String(e.text().to_string()));
                     if let Err(err) = expr_c.exec(&bus, &scope) {
-                        eprintln!("ashell: on:change error: {err}");
+                        eprintln!("shellie: on:change error: {err}");
                     }
                 });
             }
             "submit" => {
                 let bus = ctx.bus.clone();
                 let locals = ctx.snapshot_locals();
+                let ls = ctx.snapshot_local_state();
                 let expr_c = expr.clone();
                 entry.connect_activate(move |e| {
-                    let mut scope = scope_from_locals(&locals);
+                    let mut scope = scope_from_locals_and_state(&locals, ls.as_ref());
                     scope.set_event_value(Value::String(e.text().to_string()));
                     if let Err(err) = expr_c.exec(&bus, &scope) {
-                        eprintln!("ashell: on:submit error: {err}");
+                        eprintln!("shellie: on:submit error: {err}");
+                    }
+                    if is_password {
+                        e.set_text("");
                     }
                 });
             }
@@ -1193,12 +2012,13 @@ fn compile_entry(el: &ElementNode, ctx: &CompileCtx) -> gtk4::Widget {
                 let key_ctrl = gtk4::EventControllerKey::new();
                 let bus = ctx.bus.clone();
                 let locals = ctx.snapshot_locals();
+                let ls = ctx.snapshot_local_state();
                 let expr_c = expr.clone();
                 key_ctrl.connect_key_pressed(move |_, key, _, _| {
                     if key == gdk::Key::Escape {
-                        let scope = scope_from_locals(&locals);
+                        let scope = scope_from_locals_and_state(&locals, ls.as_ref());
                         if let Err(err) = expr_c.exec(&bus, &scope) {
-                            eprintln!("ashell: on:escape error: {err}");
+                            eprintln!("shellie: on:escape error: {err}");
                         }
                         return glib::Propagation::Stop;
                     }
@@ -1218,26 +2038,43 @@ fn compile_progress(el: &ElementNode, ctx: &CompileCtx) -> gtk4::Widget {
     if el.static_attr("orientation") == Some("vertical") {
         pb.set_orientation(gtk4::Orientation::Vertical);
     }
-    if let Some(val_raw) = el.static_attr("value")
-        && let Ok(expr) = Expr::parse(val_raw.trim())
-    {
-        let keys = expr.referenced_keys();
-        let bus = ctx.bus.clone();
-        let locals = ctx.snapshot_locals();
+    if let Some(val_attr) = el.attr("value") {
         let pb_cb = pb.clone();
-        ctx.bind_keys(keys, move || {
-            let scope = scope_from_locals(&locals);
-            if let Ok(v) = expr.eval(&bus, &scope)
-                && let Some(num) = v.as_f64()
-            {
-                let frac = if num > 1.0 && num <= 100.0 {
-                    num / 100.0
-                } else {
-                    num
-                };
-                pb_cb.set_fraction(frac.clamp(0.0, 1.0));
+        match val_attr {
+            AttrValue::Static(raw) => {
+                if let Ok(expr) = Expr::parse(raw.trim()) {
+                    let keys = expr.referenced_keys();
+                    let bus = ctx.bus.clone();
+                    let locals = ctx.snapshot_locals();
+                    let ls = ctx.snapshot_local_state();
+                    ctx.bind_keys(keys, move || {
+                        let scope = scope_from_locals_and_state(&locals, ls.as_ref());
+                        if let Ok(v) = expr.eval(&bus, &scope)
+                            && let Some(num) = v.as_f64()
+                        {
+                            let frac = if num > 1.0 && num <= 100.0 {
+                                num / 100.0
+                            } else {
+                                num
+                            };
+                            pb_cb.set_fraction(frac.clamp(0.0, 1.0));
+                        }
+                    });
+                }
             }
-        });
+            AttrValue::Template(tpl) => {
+                bind_template_string(tpl, ctx, move |rendered| {
+                    if let Ok(num) = rendered.trim().parse::<f64>() {
+                        let frac = if num > 1.0 && num <= 100.0 {
+                            num / 100.0
+                        } else {
+                            num
+                        };
+                        pb_cb.set_fraction(frac.clamp(0.0, 1.0));
+                    }
+                });
+            }
+        }
     }
     pb.upcast()
 }
@@ -1260,13 +2097,22 @@ fn mount_for_into_container(
     let template_children = children.to_vec();
     let bus = ctx.bus.clone();
     let anim_cfg = ctx.anim_cfg.clone();
+    let image_max_cache_px = ctx.image_max_cache_px;
     let parent_locals = ctx.snapshot_locals();
+    let parent_ls = ctx.snapshot_local_state();
     let indicator_hook = ctx.indicator_hook.clone();
+    let warned_cap = Rc::new(Cell::new(false));
 
     ctx.bind_keys(keys, move || {
-        let scope = scope_from_locals(&parent_locals);
+        let scope = scope_from_locals_and_state(&parent_locals, parent_ls.as_ref());
         let list_val = list_expr_c.eval(&bus, &scope).unwrap_or(Value::Null);
         let items = list_val.as_list().unwrap_or(&[]);
+        if items.len() > FOR_SOFT_CAP && !warned_cap.replace(true) {
+            eprintln!(
+                "shellie: peringatan <for> merender {} item (> {FOR_SOFT_CAP}); gunakan <list> untuk virtualisasi",
+                items.len()
+            );
+        }
 
         let keyed_items: Vec<(String, Value)> = items
             .iter()
@@ -1289,6 +2135,7 @@ fn mount_for_into_container(
         let bus_ref = bus.clone();
         let anim_ref = anim_cfg.clone();
         let parent_locals_ref = parent_locals.clone();
+        let parent_ls_ref = parent_ls.clone();
         let ind_ref = indicator_hook.clone();
 
         reconciler.borrow_mut().reconcile(
@@ -1301,7 +2148,9 @@ fn mount_for_into_container(
                 let row_ctx = CompileCtx {
                     bus: bus_ref.clone(),
                     anim_cfg: anim_ref.clone(),
+                    image_max_cache_px,
                     locals: parent_locals_ref.clone(),
+                    local_state: parent_ls_ref.clone(),
                     subs: Rc::clone(&row_subs),
                     row_updaters: None,
                     indicator_hook: ind_ref.clone(),
@@ -1350,6 +2199,118 @@ fn mount_for_into_container(
             hook.sync_container();
         }
     });
+}
+
+struct VirtualRowState {
+    _subs: SubscriptionGroup,
+}
+
+/// Virtualized `<list each="item in list" key="..." item-height="...">` backed by
+/// `gtk4::ListView` + `gio::ListStore` + `SignalListItemFactory`.
+/// Only visible rows are instantiated; scrolling off-screen unbinds and drops `SubscriptionGroup`.
+fn compile_virtual_list(
+    item_var: &str,
+    list_expr: &Expr,
+    _key_expr: Option<&Expr>,
+    item_height: Option<i32>,
+    children: &[TemplateNode],
+    ctx: &CompileCtx,
+) -> gtk4::Widget {
+    let store = gio::ListStore::new::<glib::BoxedAnyObject>();
+    let selection = gtk4::NoSelection::new(Some(store.clone()));
+    let factory = gtk4::SignalListItemFactory::new();
+
+    let template_children = children.to_vec();
+    let item_var_s = item_var.to_owned();
+    let bus_f = ctx.bus.clone();
+    let anim_f = ctx.anim_cfg.clone();
+    let max_px = ctx.image_max_cache_px;
+    let parent_locals = ctx.snapshot_locals();
+    let parent_ls = ctx.snapshot_local_state();
+    let row_states: Rc<RefCell<HashMap<usize, VirtualRowState>>> =
+        Rc::new(RefCell::new(HashMap::new()));
+
+    let states_bind = Rc::clone(&row_states);
+    let ls_bind = parent_ls.clone();
+    factory.connect_bind(move |_, obj| {
+        let Some(list_item) = obj.downcast_ref::<gtk4::ListItem>() else {
+            return;
+        };
+        let Some(boxed) = list_item
+            .item()
+            .and_then(|it| it.downcast::<glib::BoxedAnyObject>().ok())
+        else {
+            return;
+        };
+        let val = boxed.borrow::<Value>().clone();
+        let item_cell = Rc::new(RefCell::new(val));
+        let row_subs = Rc::new(RefCell::new(SubscriptionGroup::new(bus_f.clone())));
+        let row_updaters: RowUpdaters = Rc::new(RefCell::new(Vec::new()));
+
+        let row_ctx = CompileCtx {
+            bus: bus_f.clone(),
+            anim_cfg: anim_f.clone(),
+            image_max_cache_px: max_px,
+            locals: parent_locals.clone(),
+            local_state: ls_bind.clone(),
+            subs: Rc::clone(&row_subs),
+            row_updaters: None,
+            indicator_hook: None,
+        }
+        .with_row_scope(
+            item_var_s.clone(),
+            item_cell,
+            Rc::clone(&row_subs),
+            row_updaters,
+        );
+
+        let widget = compile_single_child(&template_children, &row_ctx)
+            .unwrap_or_else(|| gtk4::Box::new(gtk4::Orientation::Horizontal, 0).upcast());
+        if let Some(h) = item_height {
+            widget.set_height_request(h);
+        }
+        list_item.set_child(Some(&widget));
+
+        let owned_subs = std::mem::replace(
+            &mut *row_subs.borrow_mut(),
+            SubscriptionGroup::new(bus_f.clone()),
+        );
+        let addr = list_item.as_ptr() as usize;
+        states_bind
+            .borrow_mut()
+            .insert(addr, VirtualRowState { _subs: owned_subs });
+    });
+
+    let states_unbind = Rc::clone(&row_states);
+    factory.connect_unbind(move |_, obj| {
+        let Some(list_item) = obj.downcast_ref::<gtk4::ListItem>() else {
+            return;
+        };
+        list_item.set_child(None::<&gtk4::Widget>);
+        let addr = list_item.as_ptr() as usize;
+        drop(states_unbind.borrow_mut().remove(&addr));
+    });
+
+    let list_view = gtk4::ListView::new(Some(selection), Some(factory));
+    list_view.add_css_class("shellie-virtual-list");
+
+    let keys = list_expr.referenced_keys();
+    let list_expr_c = list_expr.clone();
+    let bus_u = ctx.bus.clone();
+    let locals_u = ctx.snapshot_locals();
+    let ls_u = ctx.snapshot_local_state();
+    ctx.bind_keys(keys, move || {
+        let scope = scope_from_locals_and_state(&locals_u, ls_u.as_ref());
+        let list_val = list_expr_c.eval(&bus_u, &scope).unwrap_or(Value::Null);
+        let items = list_val.as_list().unwrap_or(&[]);
+        let new_objs: Vec<glib::BoxedAnyObject> = items
+            .iter()
+            .map(|v| glib::BoxedAnyObject::new(v.clone()))
+            .collect();
+        store.splice(0, store.n_items(), &new_objs);
+    });
+
+    list_view.upcast()
 }
 
 fn apply_universal_attrs(
@@ -1426,12 +2387,13 @@ fn apply_universal_attrs(
         let keys = expr.referenced_keys();
         let bus = ctx.bus.clone();
         let locals = ctx.snapshot_locals();
+        let ls = ctx.snapshot_local_state();
         let w_cb = widget.clone();
         let cls = cls_name.clone();
         let expr_c = expr.clone();
         let ind_hook = ctx.indicator_hook.clone();
         ctx.bind_keys(keys, move || {
-            let scope = scope_from_locals(&locals);
+            let scope = scope_from_locals_and_state(&locals, ls.as_ref());
             let active = expr_c
                 .eval(&bus, &scope)
                 .map(|v| v.is_truthy())
@@ -1483,13 +2445,14 @@ fn apply_universal_attrs(
         );
         let bus = ctx.bus.clone();
         let locals = ctx.snapshot_locals();
+        let ls = ctx.snapshot_local_state();
         ctrl.connect_scroll(move |_, _, dy| {
-            let scope = scope_from_locals(&locals);
+            let scope = scope_from_locals_and_state(&locals, ls.as_ref());
             if dy < 0.0
                 && let Some(ref up) = scroll_up
             {
                 if let Err(err) = up.exec(&bus, &scope) {
-                    eprintln!("ashell: on:scroll-up error: {err}");
+                    eprintln!("shellie: on:scroll-up error: {err}");
                 }
                 return glib::Propagation::Stop;
             }
@@ -1497,7 +2460,7 @@ fn apply_universal_attrs(
                 && let Some(ref down) = scroll_down
             {
                 if let Err(err) = down.exec(&bus, &scope) {
-                    eprintln!("ashell: on:scroll-down error: {err}");
+                    eprintln!("shellie: on:scroll-down error: {err}");
                 }
                 return glib::Propagation::Stop;
             }
@@ -1511,14 +2474,15 @@ fn attach_click(widget: &gtk4::Widget, button: u32, expr: Expr, ctx: &CompileCtx
     let gesture = gtk4::GestureClick::builder().button(button).build();
     let bus = ctx.bus.clone();
     let locals = ctx.snapshot_locals();
+    let ls = ctx.snapshot_local_state();
     let weak_w = widget.downgrade();
     gesture.connect_released(move |_, _, _, _| {
         if let Some(w) = weak_w.upgrade() {
             record_clicked_widget(&w);
         }
-        let scope = scope_from_locals(&locals);
+        let scope = scope_from_locals_and_state(&locals, ls.as_ref());
         if let Err(err) = expr.exec(&bus, &scope) {
-            eprintln!("ashell: pointer click error: {err}");
+            eprintln!("shellie: pointer click error: {err}");
         }
     });
     widget.add_controller(gesture);
@@ -1528,9 +2492,10 @@ fn bind_visibility(widget: &gtk4::Widget, expr: Expr, ctx: &CompileCtx) {
     let keys = expr.referenced_keys();
     let bus = ctx.bus.clone();
     let locals = ctx.snapshot_locals();
+    let ls = ctx.snapshot_local_state();
     let w_cb = widget.clone();
     ctx.bind_keys(keys, move || {
-        let scope = scope_from_locals(&locals);
+        let scope = scope_from_locals_and_state(&locals, ls.as_ref());
         let visible = expr
             .eval(&bus, &scope)
             .map(|v| v.is_truthy())
@@ -1550,18 +2515,25 @@ fn bind_template_string(tpl: &TemplateString, ctx: &CompileCtx, apply: impl Fn(S
     let keys = tpl.referenced_keys();
     let bus = ctx.bus.clone();
     let locals = ctx.snapshot_locals();
+    let ls = ctx.snapshot_local_state();
     let tpl_c = tpl.clone();
     ctx.bind_keys(keys, move || {
-        let scope = scope_from_locals(&locals);
+        let scope = scope_from_locals_and_state(&locals, ls.as_ref());
         let rendered = tpl_c.eval(&bus, &scope).unwrap_or_default();
         apply(rendered);
     });
 }
 
-fn scope_from_locals(locals: &[LocalRowBinding]) -> EvalScope {
+fn scope_from_locals_and_state(
+    locals: &[LocalRowBinding],
+    local_state: Option<&LocalStateStore>,
+) -> EvalScope {
     let mut scope = EvalScope::empty();
     for b in locals {
         scope.set_local(b.var_name.clone(), b.value_cell.borrow().clone());
+    }
+    if let Some(ls) = local_state {
+        scope.set_local_state(Some(Rc::new(ls.clone()) as Rc<dyn LocalStateBackend>));
     }
     scope
 }
@@ -1677,7 +2649,10 @@ pub fn parse_inline_anim_spec(
                     let ms = parse_ms_value(dur).unwrap_or(if is_close { 200 } else { 240 });
                     AnimMotion::Timed {
                         curve: EasingCurve::Linear,
-                        duration_secs: (f64::from(ms.clamp(20, 2000))) / 1000.0,
+                        duration_secs: (f64::from(ms.clamp(
+                            MIN_SHADER_DURATION_MS,
+                            MAX_SHADER_DURATION_MS,
+                        ))) / 1000.0,
                     }
                 } else if let Some(sp) = named.get("spring") {
                     AnimMotion::Spring(anim_cfg.resolve_spring(Some(sp.as_str()), SpringParams::bento()))
@@ -1736,10 +2711,11 @@ pub fn parse_inline_anim_spec(
     }
 
     // Simple preset names
+    let is_bar_auto = trimmed.eq_ignore_ascii_case("bar-auto");
     let kind = match trimmed.to_lowercase().as_str() {
         "hinge-3d" => AnimKind::Hinge3d,
         "pop-origin" => AnimKind::PopOrigin,
-        "slide-edge" => AnimKind::SlideEdge,
+        "slide-edge" | "bar-auto" => AnimKind::SlideEdge,
         "fade" => AnimKind::Fade,
         _ => AnimKind::SpringDrop,
     };
@@ -1752,11 +2728,15 @@ pub fn parse_inline_anim_spec(
     }
     cfg_tmp.panels.insert("__inline".to_owned(), panel);
     let resolved = cfg_tmp.resolve_panel("__inline", false, 0.5);
-    if is_close {
+    let mut spec = if is_close {
         resolved.close
     } else {
         resolved.open
+    };
+    if is_bar_auto {
+        spec.slide_edge = Some(SlideEdge::Auto);
     }
+    spec
 }
 
 fn parse_inline_call_args(inner: &str) -> (Vec<String>, HashMap<String, String>) {
@@ -1899,6 +2879,33 @@ fn apply_from_transform(spec: &mut AnimTransformSpec, from: &str) {
     }
 }
 
+fn parse_anchor_align(anchor: Option<&str>) -> (gtk4::Align, gtk4::Align) {
+    let tokens: Vec<&str> = anchor
+        .unwrap_or("")
+        .split_whitespace()
+        .collect();
+    let has = |k: &str| tokens.contains(&k);
+    let h = if has("left") && has("right") {
+        gtk4::Align::Fill
+    } else if has("left") {
+        gtk4::Align::Start
+    } else if has("right") {
+        gtk4::Align::End
+    } else {
+        gtk4::Align::Center
+    };
+    let v = if has("top") && has("bottom") {
+        gtk4::Align::Fill
+    } else if has("top") {
+        gtk4::Align::Start
+    } else if has("bottom") {
+        gtk4::Align::End
+    } else {
+        gtk4::Align::Center
+    };
+    (h, v)
+}
+
 fn parse_origin(raw: &str) -> (f32, f32) {
     let mut ox = 0.5f32;
     let mut oy = 0.5f32;
@@ -1974,5 +2981,57 @@ mod tests {
             parse_inline_anim_spec("shader('pixel-dissolve.glsl', duration: 200ms)", false, &rm_cfg);
         assert!(rm_spec.shader.is_none());
         assert_eq!(rm_spec.from_ty, 0.0);
+
+        let bar_auto = parse_inline_anim_spec("bar-auto", false, &AnimationsConfig::default());
+        assert_eq!(bar_auto.slide_edge, Some(SlideEdge::Auto));
+
+        assert_eq!(infer_bar_edge(Some("top left right")), Some("top"));
+        assert_eq!(infer_bar_edge(Some("bottom left right")), Some("bottom"));
+        assert_eq!(infer_bar_edge(Some("top left bottom")), Some("left"));
+        assert_eq!(infer_bar_edge(Some("top right bottom")), Some("right"));
+        assert_eq!(infer_bar_edge(Some("top right")), None);
+    }
+
+    #[test]
+    fn parses_v06_bar_osd_toast_templates_and_vertical_centerbox() {
+        for (label, xml) in [
+            ("bar.xml", include_str!("../../docs/v0.6/template/widgets/bar.xml")),
+            ("osd.xml", include_str!("../../docs/v0.6/template/widgets/osd.xml")),
+            ("toast.xml", include_str!("../../docs/v0.6/template/widgets/toast.xml")),
+        ] {
+            let parsed = super::super::template::parse_file(label, xml).expect("template must parse");
+            assert_eq!(parsed.nodes.len(), 1, "{label}");
+        }
+
+        // Verify <progress value="{{ osd.ratio }}"> parses as Template attr (now supported by compile_progress)
+        let osd = super::super::template::parse_file(
+            "osd.xml",
+            include_str!("../../docs/v0.6/template/widgets/osd.xml"),
+        )
+        .unwrap();
+        let TemplateNode::Element(win) = &osd.nodes[0] else {
+            panic!("expected window");
+        };
+        let TemplateNode::Element(bx) = &win.children[0] else {
+            panic!("expected box");
+        };
+        let has_template_progress = bx.children.iter().any(|ch| {
+            matches!(ch, TemplateNode::Element(el) if el.tag == "progress" && matches!(el.attr("value"), Some(AttrValue::Template(_))))
+        });
+        assert!(has_template_progress);
+
+        // Verify vertical <centerbox> parses cleanly
+        let vert = super::super::template::parse_file(
+            "vbar.xml",
+            r#"<window name="vbar" anchor="top left bottom" exclusive="true"><centerbox orientation="vertical"><label slot="start" text="A"/><label slot="center" text="B"/><label slot="end" text="C"/></centerbox></window>"#,
+        )
+        .unwrap();
+        let TemplateNode::Element(vw) = &vert.nodes[0] else {
+            panic!("expected window");
+        };
+        let TemplateNode::Element(cb) = &vw.children[0] else {
+            panic!("expected centerbox");
+        };
+        assert_eq!(cb.static_attr("orientation"), Some("vertical"));
     }
 }

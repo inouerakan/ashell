@@ -1,0 +1,68 @@
+<!-- Contoh Status Bar deklaratif: widgets/bar.xml -->
+<window name="ashell-bar"
+        layer="top"
+        anchor="top left right"
+        exclusive="true">
+  <centerbox class="bar-surface">
+    <!-- Kiri: Wallpaper trigger + Workspaces dengan SlidingIndicator -->
+    <box slot="start" spacing="6" valign="center">
+      <button class="icon-btn wallpaper-trigger"
+              class:active="overlay.active == 'wallpaper'"
+              tooltip="Wallpapers"
+              on:click="overlay.toggle('wallpaper')">
+        <icon name="preferences-desktop-wallpaper-symbolic" size="15" />
+      </button>
+
+      <overlay class="workspaces-track">
+        <indicator target=".active" spring="snappy" stretch="0.16" />
+        <box spacing="2"
+             on:scroll-up="niri.workspace_prev()"
+             on:scroll-down="niri.workspace_next()">
+          <for each="ws in niri.workspaces" key="ws.id">
+            <button class="ws-btn"
+                    class:active="ws.is_focused"
+                    class:urgent="ws.is_urgent"
+                    on:click="niri.focus_workspace(ws.id)">
+              <label text="{{ ws.idx }}" />
+            </button>
+          </for>
+        </box>
+      </overlay>
+    </box>
+
+    <!-- Tengah: Judul jendela aktif -->
+    <label slot="center"
+           class="window-title"
+           if="niri.active_window.title != ''"
+           text="{{ niri.active_window.title | truncate(48) }}"
+           ellipsize="end" />
+
+    <!-- Kanan: Quick controls + Jam -->
+    <box slot="end" spacing="6" valign="center">
+      <button class="icon-btn"
+              class:active="overlay.active == 'wifi'"
+              tooltip="{{ wifi.connected ? wifi.ssid : 'Wi-Fi Disconnected' }}"
+              on:click="overlay.toggle('wifi')">
+        <icon name="{{ wifi.icon }}" size="15" />
+      </button>
+
+      <button class="icon-btn"
+              class:active="overlay.active == 'control-center'"
+              tooltip="Control Center"
+              on:click="overlay.toggle('control-center')"
+              on:scroll-up="audio.step(5)"
+              on:scroll-down="audio.step(-5)">
+        <icon name="{{ audio.icon }}" size="15" />
+      </button>
+
+      <button class="clock-pill"
+              class:active="overlay.active == 'notifications'"
+              on:click="overlay.toggle('notifications')">
+        <box spacing="6">
+          <label class="clock-date" text="{{ clock.date }}" />
+          <label class="clock-time" text="{{ clock.time }}" />
+        </box>
+      </button>
+    </box>
+  </centerbox>
+</window>

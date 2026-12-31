@@ -1,0 +1,58 @@
+<!-- shellie-template: v0.6 -->
+<window xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:noNamespaceSchemaLocation="../shellie.xsd"
+        xmlns:class="urn:shellie:class"
+        xmlns:on="urn:shellie:on"
+        name="shellie-wallpaper"
+        output="focused"
+        layer="overlay"
+        anchor="top"
+        follow-bar="true"
+        bar-gap="8"
+        exclusive="false"
+        keyboard="exclusive"
+        overlay-group="true"
+        lazy-mount="true"
+        visible="overlay.active == 'wallpaper'"
+        anim-in="shader('silk-bloom.glsl', duration: 420ms, origin: 'top center')"
+        anim-out="shader('pop-burst.glsl', duration: 450ms)">
+  <bind key="Escape" action="overlay.close()" />
+
+  <box orientation="vertical" class="panel-surface" spacing="12" width="720">
+    <PanelHeader title="Wallpaper" subtitle="{{ wallpaper.active_folder }}" />
+
+    <overlay class="segmented-track">
+      <indicator target=".active" spring="bento" stretch="0.20" />
+      <box spacing="4">
+        <for each="folder in wallpaper.folders" key="folder.name">
+          <button class="segmented-pill"
+                  class:active="folder.active"
+                  on:click="wallpaper.set_folder(folder.name)">
+            <label text="{{ folder.name }}" />
+          </button>
+        </for>
+      </box>
+    </overlay>
+
+    <scroll max-height="440">
+      <grid columns="3" row-spacing="10" col-spacing="10" homogeneous="true">
+        <for each="wp in wallpaper.items" key="wp.path">
+          <button class="wp-tile"
+                  class:active="wp.is_active"
+                  tooltip="{{ wp.name }}"
+                  on:click="wallpaper.apply(wp.path)">
+            <overlay>
+              <image class="wp-thumb" src="{{ wp.thumb_path }}" width="196" height="110" fit="cover" />
+              <label if="wp.is_active"
+                     text="Aktif"
+                     class="status-pill butter"
+                     halign="end"
+                     valign="start"
+                     margin="6" />
+            </overlay>
+          </button>
+        </for>
+      </grid>
+    </scroll>
+  </box>
+</window>

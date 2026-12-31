@@ -17,8 +17,108 @@ pub use preset::*;
 pub use theme::*;
 
 fn default_schema_version() -> u32 {
-    2
+    1
 }
+fn default_true() -> bool {
+    true
+}
+fn default_lock_command() -> String {
+    "hyprlock".to_owned()
+}
+fn default_wallpaper_dir() -> String {
+    "~/Pictures/Wallpapers".to_owned()
+}
+fn default_wallpaper_excluded() -> Vec<String> {
+    vec!["Screenshots".to_owned()]
+}
+fn default_awww_transition_type() -> String {
+    "grow".to_owned()
+}
+fn default_awww_transition_fps() -> u32 {
+    60
+}
+fn default_awww_transition_duration() -> f64 {
+    0.85
+}
+fn default_clipboard_max_entries() -> usize {
+    50
+}
+fn default_notification_max_history() -> usize {
+    50
+}
+fn default_notification_timeout_ms() -> u32 {
+    5000
+}
+fn default_audio_max_volume() -> u8 {
+    120
+}
+fn default_step_percent() -> i8 {
+    5
+}
+fn default_anim_speed() -> f64 {
+    1.0
+}
+fn default_source_max_active() -> usize {
+    32
+}
+fn default_image_max_cache_px() -> i32 {
+    512
+}
+
+/// Canonical v0.6 behavior-only keys accepted at the top level of `config.json`.
+pub const KNOWN_CONFIG_KEYS: &[&str] = &[
+    "$schema_version",
+    "lock_command",
+    "wallpaper_dir",
+    "wallpaper_excluded_folders",
+    "awww_transition_type",
+    "awww_transition_fps",
+    "awww_transition_duration",
+    "clipboard_max_entries",
+    "clipboard_ignore_passwords",
+    "notification_max_history",
+    "notification_default_timeout_ms",
+    "audio_max_volume_percent",
+    "audio_step_percent",
+    "brightness_step_percent",
+    "reduce_motion",
+    "animation_speed_multiplier",
+    "power_saver_lite_anim",
+    "fetch_remote_album_art",
+    "source_max_active",
+    "image_max_cache_px",
+    "safe_mode_on_boot_error",
+];
+
+/// Legacy v0.3–v0.5 top-level visual/nested keys recognized for gentle migration.
+const LEGACY_CONFIG_KEYS: &[&str] = &[
+    "preset",
+    "typography",
+    "geometry",
+    "theme",
+    "bar",
+    "panels",
+    "animations",
+    "custom_modules",
+    "clock",
+    "workspaces",
+    "wallpaper",
+    "clipboard",
+    "wifi",
+    "screenshot",
+    "control_center",
+    "bluetooth",
+    "session",
+    "launcher",
+    "notifications",
+    "tray",
+    "osd",
+];
+
+const VALID_AWWW_TRANSITIONS: &[&str] = &[
+    "none", "simple", "fade", "left", "right", "top", "bottom", "wipe", "wave", "grow", "center",
+    "any", "outer", "random",
+];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -41,8 +141,8 @@ pub struct CustomModuleConfig {
     pub stream: bool,
 }
 
-// Legacy v0.3 top-level structs accepted transparently on deserialize and migrated
-// into `bar.modules.*` and `panels.*`.
+// Legacy v0.3–v0.5 compatibility deserialization structures (kept until Prompt 4 retires
+// the hardcoded Rust UI; never serialized back into the thin v0.6 config dump).
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 struct LegacyClockConfig {
@@ -193,53 +293,138 @@ struct LegacyOsdConfig {
     brightness_step: Option<i8>,
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+struct LegacyVisualEnvelope {
+    preset: Option<PresetSelectionConfig>,
+    typography: Option<TypographyConfig>,
+    geometry: Option<GeometryConfig>,
+    theme: Option<ThemeConfig>,
+    bar: Option<BarConfig>,
+    panels: Option<PanelsConfig>,
+    animations: Option<AnimationsConfig>,
+    custom_modules: Option<Vec<CustomModuleConfig>>,
+    clock: Option<LegacyClockConfig>,
+    workspaces: Option<LegacyWorkspacesConfig>,
+    wallpaper: Option<LegacyWallpaperConfig>,
+    clipboard: Option<LegacyClipboardConfig>,
+    wifi: Option<LegacyWifiConfig>,
+    screenshot: Option<LegacyScreenshotConfig>,
+    control_center: Option<LegacyControlCenterConfig>,
+    bluetooth: Option<LegacyBluetoothConfig>,
+    session: Option<LegacySessionConfig>,
+    launcher: Option<LegacyLauncherConfig>,
+    notifications: Option<LegacyNotificationsConfig>,
+    tray: Option<LegacyTrayConfig>,
+    osd: Option<LegacyOsdConfig>,
+}
+
+/// Thin v0.6 Cold Start configuration (`config.json`, behavior-only, 21 keys).
+///
+/// Visual tokens, layouts, bar position, and panel geometry live in `colors.css`,
+/// `style.css`, and `widgets/*.xml`. Temporary `#[serde(skip)]` compatibility fields
+/// remain populated until Prompt 4 retires the legacy hardcoded Rust UI.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     #[serde(rename = "$schema_version", default = "default_schema_version")]
     pub schema_version: u32,
-    pub preset: PresetSelectionConfig,
-    pub typography: TypographyConfig,
-    pub geometry: GeometryConfig,
-    pub theme: ThemeConfig,
-    pub bar: BarConfig,
-    pub panels: PanelsConfig,
-    pub animations: AnimationsConfig,
-    pub custom_modules: Vec<CustomModuleConfig>,
+    #[serde(default = "default_lock_command")]
+    pub lock_command: String,
+    #[serde(default = "default_wallpaper_dir")]
+    pub wallpaper_dir: String,
+    #[serde(default = "default_wallpaper_excluded")]
+    pub wallpaper_excluded_folders: Vec<String>,
+    #[serde(default = "default_awww_transition_type")]
+    pub awww_transition_type: String,
+    #[serde(default = "default_awww_transition_fps")]
+    pub awww_transition_fps: u32,
+    #[serde(default = "default_awww_transition_duration")]
+    pub awww_transition_duration: f64,
+    #[serde(default = "default_clipboard_max_entries")]
+    pub clipboard_max_entries: usize,
+    #[serde(default = "default_true")]
+    pub clipboard_ignore_passwords: bool,
+    #[serde(default = "default_notification_max_history")]
+    pub notification_max_history: usize,
+    #[serde(default = "default_notification_timeout_ms")]
+    pub notification_default_timeout_ms: u32,
+    #[serde(default = "default_audio_max_volume")]
+    pub audio_max_volume_percent: u8,
+    #[serde(default = "default_step_percent")]
+    pub audio_step_percent: i8,
+    #[serde(default = "default_step_percent")]
+    pub brightness_step_percent: i8,
+    #[serde(default)]
+    pub reduce_motion: bool,
+    #[serde(default = "default_anim_speed")]
+    pub animation_speed_multiplier: f64,
+    #[serde(default = "default_true")]
+    pub power_saver_lite_anim: bool,
+    #[serde(default = "default_true")]
+    pub fetch_remote_album_art: bool,
+    #[serde(default = "default_source_max_active")]
+    pub source_max_active: usize,
+    #[serde(default = "default_image_max_cache_px")]
+    pub image_max_cache_px: i32,
+    #[serde(default = "default_true")]
+    pub safe_mode_on_boot_error: bool,
 
-    // Legacy v0.3 top-level blocks (migrated into `bar.modules` / `panels` by `sanitize()`).
-    #[serde(rename = "clock", skip_serializing)]
-    legacy_clock: Option<LegacyClockConfig>,
-    #[serde(rename = "workspaces", skip_serializing)]
-    legacy_workspaces: Option<LegacyWorkspacesConfig>,
-    #[serde(rename = "wallpaper", skip_serializing)]
-    legacy_wallpaper: Option<LegacyWallpaperConfig>,
-    #[serde(rename = "clipboard", skip_serializing)]
-    legacy_clipboard: Option<LegacyClipboardConfig>,
-    #[serde(rename = "wifi", skip_serializing)]
-    legacy_wifi: Option<LegacyWifiConfig>,
-    #[serde(rename = "screenshot", skip_serializing)]
-    legacy_screenshot: Option<LegacyScreenshotConfig>,
-    #[serde(rename = "control_center", skip_serializing)]
-    legacy_control_center: Option<LegacyControlCenterConfig>,
-    #[serde(rename = "bluetooth", skip_serializing)]
-    legacy_bluetooth: Option<LegacyBluetoothConfig>,
-    #[serde(rename = "session", skip_serializing)]
-    legacy_session: Option<LegacySessionConfig>,
-    #[serde(rename = "launcher", skip_serializing)]
-    legacy_launcher: Option<LegacyLauncherConfig>,
-    #[serde(rename = "notifications", skip_serializing)]
-    legacy_notifications: Option<LegacyNotificationsConfig>,
-    #[serde(rename = "tray", skip_serializing)]
-    legacy_tray: Option<LegacyTrayConfig>,
-    #[serde(rename = "osd", skip_serializing)]
-    legacy_osd: Option<LegacyOsdConfig>,
+    // Temporary compatibility view for the pre-Tahap-4 native Rust UI (excluded from JSON dump).
+    #[serde(skip)]
+    pub has_legacy_visual_blocks: bool,
+    #[serde(skip)]
+    pub preset: PresetSelectionConfig,
+    #[serde(skip)]
+    pub typography: TypographyConfig,
+    #[serde(skip)]
+    pub geometry: GeometryConfig,
+    #[serde(skip)]
+    pub theme: ThemeConfig,
+    #[serde(skip)]
+    pub bar: BarConfig,
+    #[serde(skip)]
+    pub panels: PanelsConfig,
+    #[serde(skip)]
+    pub animations: AnimationsConfig,
+    #[serde(skip)]
+    pub custom_modules: Vec<CustomModuleConfig>,
+}
+
+/// Result returned by [`Config::parse_with_warnings`].
+#[derive(Debug, Clone)]
+pub struct ConfigLoadReport {
+    pub config: Config,
+    pub warnings: Vec<String>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub has_legacy_blocks: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self {
+        let mut cfg = Self {
             schema_version: default_schema_version(),
+            lock_command: default_lock_command(),
+            wallpaper_dir: default_wallpaper_dir(),
+            wallpaper_excluded_folders: default_wallpaper_excluded(),
+            awww_transition_type: default_awww_transition_type(),
+            awww_transition_fps: default_awww_transition_fps(),
+            awww_transition_duration: default_awww_transition_duration(),
+            clipboard_max_entries: default_clipboard_max_entries(),
+            clipboard_ignore_passwords: true,
+            notification_max_history: default_notification_max_history(),
+            notification_default_timeout_ms: default_notification_timeout_ms(),
+            audio_max_volume_percent: default_audio_max_volume(),
+            audio_step_percent: default_step_percent(),
+            brightness_step_percent: default_step_percent(),
+            reduce_motion: false,
+            animation_speed_multiplier: default_anim_speed(),
+            power_saver_lite_anim: true,
+            fetch_remote_album_art: true,
+            source_max_active: default_source_max_active(),
+            image_max_cache_px: default_image_max_cache_px(),
+            safe_mode_on_boot_error: true,
+            has_legacy_visual_blocks: false,
             preset: PresetSelectionConfig::default(),
             typography: TypographyConfig::default(),
             geometry: GeometryConfig::default(),
@@ -248,27 +433,438 @@ impl Default for Config {
             panels: PanelsConfig::default(),
             animations: AnimationsConfig::default(),
             custom_modules: Vec::new(),
-            legacy_clock: None,
-            legacy_workspaces: None,
-            legacy_wallpaper: None,
-            legacy_clipboard: None,
-            legacy_wifi: None,
-            legacy_screenshot: None,
-            legacy_control_center: None,
-            legacy_bluetooth: None,
-            legacy_session: None,
-            legacy_launcher: None,
-            legacy_notifications: None,
-            legacy_tray: None,
-            legacy_osd: None,
-        }
+        };
+        cfg.sync_compat_from_thin();
+        cfg
     }
 }
 
 impl Config {
-    /// Migrates v0.3 / v2.0 flat fields into their canonical v2.1 nested locations.
-    fn migrate_legacy_fields(&mut self) {
-        // Legacy `theme.*` fields -> `typography.*` / `geometry.radii.*`
+    /// Parses `config.json` with non-fatal unknown-key warnings (plus closest typo suggestion)
+    /// and gentle legacy migration when v0.3–v0.5 visual blocks are detected.
+    pub fn parse_with_warnings(raw: &str) -> Result<ConfigLoadReport, serde_json::Error> {
+        let value: serde_json::Value = serde_json::from_str(raw)?;
+        let mut warnings = Vec::new();
+        let mut legacy_found = Vec::new();
+
+        let obj = value.as_object();
+        if let Some(map) = obj {
+            for key in map.keys() {
+                if KNOWN_CONFIG_KEYS.contains(&key.as_str()) {
+                    continue;
+                }
+                if LEGACY_CONFIG_KEYS.contains(&key.as_str()) {
+                    legacy_found.push(key.clone());
+                    continue;
+                }
+                let hint = suggest_closest_key(key, KNOWN_CONFIG_KEYS)
+                    .map(|s| format!(" — maksud Anda '{s}'?"))
+                    .unwrap_or_default();
+                warnings.push(format!("key tidak dikenal di config.json: '{key}'{hint}"));
+            }
+        }
+
+        let mut cfg: Config = serde_json::from_value(value.clone())?;
+        let has_legacy_blocks = !legacy_found.is_empty();
+        cfg.has_legacy_visual_blocks = has_legacy_blocks;
+        if has_legacy_blocks {
+            legacy_found.sort();
+            warnings.push(format!(
+                "config.json memakai blok skema lama ({}). Di Cold Start v0.6, setelan visual dipindahkan ke colors.css, style.css, dan widgets/*.xml; field perilaku tetap dibaca otomatis.",
+                legacy_found.join(", ")
+            ));
+            if let Ok(legacy) = serde_json::from_value::<LegacyVisualEnvelope>(value.clone()) {
+                cfg.apply_legacy_envelope(legacy, obj);
+            }
+        }
+
+        cfg = cfg.sanitize();
+        Ok(ConfigLoadReport {
+            config: cfg,
+            warnings,
+            has_legacy_blocks,
+        })
+    }
+
+    /// Merges legacy v0.3–v0.5 blocks into compat fields and extracts behavior keys into the
+    /// thin v0.6 struct whenever those keys were not explicitly set at the top level.
+    fn apply_legacy_envelope(
+        &mut self,
+        env: LegacyVisualEnvelope,
+        raw_obj: Option<&serde_json::Map<String, serde_json::Value>>,
+    ) {
+        let has_top = |k: &str| raw_obj.is_some_and(|m| m.contains_key(k));
+
+        if let Some(p) = env.preset {
+            self.preset = p;
+        }
+        if let Some(t) = env.typography {
+            self.typography = t;
+        }
+        if let Some(g) = env.geometry {
+            self.geometry = g;
+        }
+        if let Some(th) = env.theme {
+            self.theme = th;
+            self.migrate_legacy_theme_fields();
+        }
+        if let Some(b) = env.bar {
+            self.bar = b;
+            self.migrate_legacy_bar_fields();
+        }
+        if let Some(pan) = env.panels {
+            if !has_top("lock_command") && !pan.session.lock_command.trim().is_empty() {
+                self.lock_command = pan.session.lock_command.clone();
+            }
+            if !has_top("wallpaper_dir")
+                && let Some(ref pdir) = pan.wallpaper.pictures_dir
+                && !pdir.trim().is_empty()
+            {
+                self.wallpaper_dir = pdir.clone();
+            }
+            if !has_top("wallpaper_excluded_folders") {
+                self.wallpaper_excluded_folders = pan.wallpaper.excluded_folders.clone();
+            }
+            if !has_top("awww_transition_type") {
+                self.awww_transition_type = pan.wallpaper.awww_transition_type.clone();
+            }
+            if !has_top("awww_transition_fps") {
+                self.awww_transition_fps = pan.wallpaper.awww_transition_fps;
+            }
+            if !has_top("awww_transition_duration") {
+                self.awww_transition_duration = pan.wallpaper.awww_transition_duration;
+            }
+            if !has_top("clipboard_max_entries") {
+                self.clipboard_max_entries = pan.clipboard.max_entries;
+            }
+            if !has_top("clipboard_ignore_passwords") {
+                self.clipboard_ignore_passwords = pan.clipboard.ignore_password_managers;
+            }
+            if !has_top("notification_max_history") {
+                self.notification_max_history = pan.notifications.max_history;
+            }
+            if !has_top("notification_default_timeout_ms") {
+                self.notification_default_timeout_ms = pan.toasts.default_timeout_ms;
+            }
+            if !has_top("audio_max_volume_percent") {
+                self.audio_max_volume_percent = pan.control_center.volume_max_percent;
+            }
+            if !has_top("audio_step_percent") {
+                self.audio_step_percent = pan.control_center.audio_step_percent;
+            }
+            if !has_top("brightness_step_percent") {
+                self.brightness_step_percent = pan.control_center.brightness_step_percent;
+            }
+            if !has_top("fetch_remote_album_art") {
+                self.fetch_remote_album_art = pan.control_center.fetch_remote_album_art;
+            }
+            self.panels = pan;
+        }
+        if let Some(anim) = env.animations {
+            if !has_top("reduce_motion") {
+                self.reduce_motion = anim.reduce_motion;
+            }
+            if !has_top("animation_speed_multiplier") {
+                self.animation_speed_multiplier = anim.speed_multiplier;
+            }
+            self.animations = anim;
+        }
+        if let Some(cm) = env.custom_modules {
+            self.custom_modules = cm;
+        }
+
+        // Legacy v0.3 top-level blocks
+        if let Some(clk) = env.clock {
+            if let Some(v) = clk.time_format {
+                self.bar.modules.clock.format_time = v;
+            }
+            if let Some(v) = clk.date_format {
+                self.bar.modules.clock.format_date = v;
+            }
+            if let Some(v) = clk.show_date {
+                self.bar.modules.clock.show_date = v;
+            }
+        }
+        if let Some(ws) = env.workspaces {
+            if let Some(v) = ws.hide_empty {
+                self.bar.modules.workspaces.show_empty = !v;
+            }
+            if let Some(v) = ws.show_output_tooltip {
+                self.bar.modules.workspaces.show_output_tooltip = v;
+            }
+            if let Some(v) = ws.show_names {
+                self.bar.modules.workspaces.display_mode = if v {
+                    WorkspaceDisplayMode::Name
+                } else {
+                    WorkspaceDisplayMode::Number
+                };
+            }
+            if let Some(v) = ws.scroll_to_switch {
+                self.bar.modules.workspaces.scroll_switch = v;
+            }
+        }
+        if let Some(wp) = env.wallpaper {
+            if !has_top("wallpaper_dir")
+                && let Some(v) = wp.pictures_dir
+            {
+                self.wallpaper_dir = v;
+            }
+            if !has_top("wallpaper_excluded_folders")
+                && let Some(v) = wp.exclude_folders
+            {
+                self.wallpaper_excluded_folders = v;
+            }
+            if let Some(v) = wp.columns {
+                self.panels.wallpaper.columns = v;
+            }
+            if let Some(v) = wp.panel_width {
+                self.panels.wallpaper.width_px = v;
+            }
+            if let Some(v) = wp.panel_max_height {
+                self.panels.wallpaper.max_height_px = v;
+            }
+            if !has_top("awww_transition_type")
+                && let Some(v) = wp.transition_type
+            {
+                self.awww_transition_type = v;
+            }
+            if !has_top("awww_transition_duration")
+                && let Some(v) = wp.transition_duration
+            {
+                self.awww_transition_duration = v;
+            }
+            if !has_top("awww_transition_fps")
+                && let Some(v) = wp.transition_fps
+            {
+                self.awww_transition_fps = v;
+            }
+            if let Some(v) = wp.restore_on_startup {
+                self.panels.wallpaper.restore_on_startup = v;
+            }
+            if let Some(v) = wp.close_on_select {
+                self.panels.wallpaper.close_on_select = v;
+            }
+        }
+        if let Some(clip) = env.clipboard {
+            if !has_top("clipboard_max_entries")
+                && let Some(v) = clip.max_entries
+            {
+                self.clipboard_max_entries = v;
+            }
+            if let Some(v) = clip.panel_width {
+                self.panels.clipboard.width_px = v;
+            }
+            if let Some(v) = clip.list_height {
+                self.panels.clipboard.max_list_height_px = v;
+            }
+            if let Some(v) = clip.close_on_select {
+                self.panels.clipboard.close_after_copy = v;
+            }
+        }
+        if let Some(wifi) = env.wifi {
+            if let Some(v) = wifi.panel_width {
+                self.panels.wifi.width_px = v;
+            }
+            if let Some(v) = wifi.list_height {
+                self.panels.wifi.max_list_height_px = v;
+            }
+            if let Some(v) = wifi.auto_rescan_on_open {
+                self.panels.wifi.auto_rescan_on_open = v;
+            }
+        }
+        if let Some(shot) = env.screenshot {
+            if let Some(v) = shot.panel_width {
+                self.panels.screenshot.width_px = v;
+            }
+            if let Some(v) = shot.capture_delay_ms {
+                self.panels.screenshot.close_before_capture_delay_ms = v;
+            }
+        }
+        if let Some(cc) = env.control_center {
+            if let Some(v) = cc.panel_width {
+                self.panels.control_center.width_px = v;
+            }
+            if let Some(v) = cc.show_quick_tiles {
+                self.panels.control_center.show_quick_tiles = v;
+            }
+            if let Some(v) = cc.show_volume_slider {
+                self.panels.control_center.show_volume_slider = v;
+            }
+            if let Some(v) = cc.show_mic_slider {
+                self.panels.control_center.show_mic_slider = v;
+            }
+            if let Some(v) = cc.show_brightness_slider {
+                self.panels.control_center.show_brightness_slider = v;
+            }
+            if let Some(v) = cc.show_sink_switcher {
+                self.panels.control_center.show_sink_switcher = v;
+            }
+            if let Some(v) = cc.show_source_switcher {
+                self.panels.control_center.show_source_switcher = v;
+            }
+            if let Some(v) = cc.show_battery_card {
+                self.panels.control_center.show_battery_card = v;
+            }
+            if let Some(v) = cc.show_power_profiles {
+                self.panels.control_center.show_power_profiles = v;
+            }
+            if let Some(v) = cc.show_media_card {
+                self.panels.control_center.show_media_card = v;
+            }
+            if let Some(v) = cc.show_session_button {
+                self.panels.control_center.show_session_button = v;
+            }
+        }
+        if let Some(bt) = env.bluetooth {
+            if let Some(v) = bt.panel_width {
+                self.panels.bluetooth.width_px = v;
+            }
+            if let Some(v) = bt.list_height {
+                self.panels.bluetooth.max_list_height_px = v;
+            }
+            if let Some(v) = bt.auto_discover_on_open {
+                self.panels.bluetooth.auto_discovery_on_open = v;
+            }
+        }
+        if let Some(sess) = env.session {
+            if let Some(v) = sess.panel_width {
+                self.panels.session.width_px = v;
+            }
+            if !has_top("lock_command")
+                && let Some(v) = sess.lock_command
+            {
+                self.lock_command = v;
+            }
+            if let Some(v) = sess.suspend_command {
+                self.panels.session.suspend_command = v;
+            }
+            if let Some(v) = sess.reboot_command {
+                self.panels.session.reboot_command = v;
+            }
+            if let Some(v) = sess.shutdown_command {
+                self.panels.session.shutdown_command = v;
+            }
+            if let Some(v) = sess.confirm_destructive {
+                self.panels.session.require_double_click_confirm = v;
+            }
+            if let Some(v) = sess.show_lock {
+                self.panels.session.show_lock = v;
+            }
+            if let Some(v) = sess.show_suspend {
+                self.panels.session.show_suspend = v;
+            }
+            if let Some(v) = sess.show_logout {
+                self.panels.session.show_logout = v;
+            }
+            if let Some(v) = sess.show_reboot {
+                self.panels.session.show_reboot = v;
+            }
+            if let Some(v) = sess.show_shutdown {
+                self.panels.session.show_shutdown = v;
+            }
+        }
+        if let Some(launch) = env.launcher {
+            if let Some(v) = launch.panel_width {
+                self.panels.launcher.width_px = v;
+            }
+            if let Some(v) = launch.max_results {
+                self.panels.launcher.max_results = v;
+            }
+            if let Some(v) = launch.max_height {
+                self.panels.launcher.max_height_px = v;
+            }
+            if let Some(v) = launch.show_descriptions {
+                self.panels.launcher.show_descriptions = v;
+            }
+            if let Some(v) = launch.show_icons {
+                self.panels.launcher.show_icons = v;
+            }
+            if let Some(v) = launch.placeholder {
+                self.panels.launcher.placeholder = v;
+            }
+        }
+        if let Some(notif) = env.notifications {
+            if let Some(v) = notif.enabled {
+                self.panels.notifications.enabled = v;
+                self.panels.toasts.enabled = v;
+            }
+            if let Some(v) = notif.panel_width {
+                self.panels.notifications.width_px = v;
+            }
+            if let Some(v) = notif.list_height {
+                self.panels.notifications.max_list_height_px = v;
+            }
+            if let Some(v) = notif.toast_width {
+                self.panels.toasts.width_px = v;
+            }
+            if let Some(pos) = notif.toast_position {
+                self.panels.toasts.anchor = match pos {
+                    LegacyToastPosition::TopRight => PanelAnchor::TopRight,
+                    LegacyToastPosition::TopLeft => PanelAnchor::TopLeft,
+                    LegacyToastPosition::BottomRight => PanelAnchor::BottomRight,
+                    LegacyToastPosition::BottomLeft => PanelAnchor::BottomLeft,
+                };
+            }
+            if let Some(v) = notif.toast_margin_x {
+                self.panels.toasts.margin_right_px = v;
+            }
+            if let Some(v) = notif.toast_margin_y {
+                self.panels.toasts.margin_top_px = v;
+            }
+            if !has_top("notification_default_timeout_ms")
+                && let Some(v) = notif.default_timeout_ms
+            {
+                self.notification_default_timeout_ms = v;
+            }
+            if let Some(v) = notif.max_toasts {
+                self.panels.toasts.max_visible = v;
+            }
+            if let Some(v) = notif.dnd_on_startup {
+                self.panels.notifications.dnd_on_startup = v;
+            }
+        }
+        if let Some(tray) = env.tray {
+            if let Some(v) = tray.enabled {
+                self.bar.modules.tray.visible = v;
+            }
+            if let Some(v) = tray.icon_size {
+                self.bar.modules.tray.icon_size_px = v;
+                self.geometry.icons.tray_icon_px = v;
+            }
+        }
+        if let Some(osd) = env.osd {
+            if let Some(v) = osd.enabled {
+                self.panels.osd.enabled = v;
+            }
+            if let Some(v) = osd.position {
+                self.panels.osd.anchor = match v {
+                    BarPosition::Top => PanelAnchor::TopCenter,
+                    BarPosition::Bottom => PanelAnchor::BottomCenter,
+                };
+            }
+            if let Some(v) = osd.width {
+                self.panels.osd.width_px = v;
+            }
+            if let Some(v) = osd.margin {
+                self.panels.osd.margin_px = v;
+            }
+            if let Some(v) = osd.timeout_ms {
+                self.panels.osd.timeout_ms = v;
+            }
+            if !has_top("audio_step_percent")
+                && let Some(v) = osd.volume_step
+            {
+                self.audio_step_percent = v;
+            }
+            if !has_top("brightness_step_percent")
+                && let Some(v) = osd.brightness_step
+            {
+                self.brightness_step_percent = v;
+            }
+        }
+    }
+
+    fn migrate_legacy_theme_fields(&mut self) {
         if let Some(family) = self.theme.font_family.take() {
             let cleaned = family.trim().replace('"', "");
             if !cleaned.is_empty() {
@@ -287,8 +883,9 @@ impl Config {
         if let Some(pill) = self.theme.pill_radius.take() {
             self.geometry.radii.pill_px = pill;
         }
+    }
 
-        // Legacy `bar.*` flat fields -> `geometry.*` / `bar.floating.*` / `bar.modules.*` / `bar.layout.*`
+    fn migrate_legacy_bar_fields(&mut self) {
         if let Some(px) = self.bar.padding_x.take() {
             self.geometry.spacing.bar_padding_x_px = px;
         }
@@ -351,7 +948,6 @@ impl Config {
             self.bar.modules.clock.visible = v;
         }
 
-        // Legacy button toggles mapped cleanly into `bar.layout.right` when explicitly specified.
         let right = &mut self.bar.layout.right;
         if let Some(v) = self.bar.show_screenshot_button.take() {
             toggle_layout_item(right, "screenshot", v, "clock");
@@ -372,281 +968,61 @@ impl Config {
         if let Some(v) = self.bar.show_power_button.take() {
             toggle_layout_item(right, "power", v, "clock");
         }
+    }
 
-        // Legacy top-level blocks
-        if let Some(clk) = self.legacy_clock.take() {
-            if let Some(v) = clk.time_format {
-                self.bar.modules.clock.format_time = v;
-            }
-            if let Some(v) = clk.date_format {
-                self.bar.modules.clock.format_date = v;
-            }
-            if let Some(v) = clk.show_date {
-                self.bar.modules.clock.show_date = v;
-            }
-        }
-        if let Some(ws) = self.legacy_workspaces.take() {
-            if let Some(v) = ws.hide_empty {
-                self.bar.modules.workspaces.show_empty = !v;
-            }
-            if let Some(v) = ws.show_output_tooltip {
-                self.bar.modules.workspaces.show_output_tooltip = v;
-            }
-            if let Some(v) = ws.show_names {
-                self.bar.modules.workspaces.display_mode = if v {
-                    WorkspaceDisplayMode::Name
-                } else {
-                    WorkspaceDisplayMode::Number
-                };
-            }
-            if let Some(v) = ws.scroll_to_switch {
-                self.bar.modules.workspaces.scroll_switch = v;
-            }
-        }
-        if let Some(wp) = self.legacy_wallpaper.take() {
-            if let Some(v) = wp.pictures_dir {
-                self.panels.wallpaper.pictures_dir = Some(v);
-            }
-            if let Some(v) = wp.exclude_folders {
-                self.panels.wallpaper.excluded_folders = v;
-            }
-            if let Some(v) = wp.columns {
-                self.panels.wallpaper.columns = v;
-            }
-            if let Some(v) = wp.panel_width {
-                self.panels.wallpaper.width_px = v;
-            }
-            if let Some(v) = wp.panel_max_height {
-                self.panels.wallpaper.max_height_px = v;
-            }
-            if let Some(v) = wp.transition_type {
-                self.panels.wallpaper.awww_transition_type = v;
-            }
-            if let Some(v) = wp.transition_duration {
-                self.panels.wallpaper.awww_transition_duration = v;
-            }
-            if let Some(v) = wp.transition_fps {
-                self.panels.wallpaper.awww_transition_fps = v;
-            }
-            if let Some(v) = wp.restore_on_startup {
-                self.panels.wallpaper.restore_on_startup = v;
-            }
-            if let Some(v) = wp.close_on_select {
-                self.panels.wallpaper.close_on_select = v;
-            }
-        }
-        if let Some(clip) = self.legacy_clipboard.take() {
-            if let Some(v) = clip.max_entries {
-                self.panels.clipboard.max_entries = v;
-            }
-            if let Some(v) = clip.panel_width {
-                self.panels.clipboard.width_px = v;
-            }
-            if let Some(v) = clip.list_height {
-                self.panels.clipboard.max_list_height_px = v;
-            }
-            if let Some(v) = clip.close_on_select {
-                self.panels.clipboard.close_after_copy = v;
-            }
-        }
-        if let Some(wifi) = self.legacy_wifi.take() {
-            if let Some(v) = wifi.panel_width {
-                self.panels.wifi.width_px = v;
-            }
-            if let Some(v) = wifi.list_height {
-                self.panels.wifi.max_list_height_px = v;
-            }
-            if let Some(v) = wifi.auto_rescan_on_open {
-                self.panels.wifi.auto_rescan_on_open = v;
-            }
-        }
-        if let Some(shot) = self.legacy_screenshot.take() {
-            if let Some(v) = shot.panel_width {
-                self.panels.screenshot.width_px = v;
-            }
-            if let Some(v) = shot.capture_delay_ms {
-                self.panels.screenshot.close_before_capture_delay_ms = v;
-            }
-        }
-        if let Some(cc) = self.legacy_control_center.take() {
-            if let Some(v) = cc.panel_width {
-                self.panels.control_center.width_px = v;
-            }
-            if let Some(v) = cc.show_quick_tiles {
-                self.panels.control_center.show_quick_tiles = v;
-            }
-            if let Some(v) = cc.show_volume_slider {
-                self.panels.control_center.show_volume_slider = v;
-            }
-            if let Some(v) = cc.show_mic_slider {
-                self.panels.control_center.show_mic_slider = v;
-            }
-            if let Some(v) = cc.show_brightness_slider {
-                self.panels.control_center.show_brightness_slider = v;
-            }
-            if let Some(v) = cc.show_sink_switcher {
-                self.panels.control_center.show_sink_switcher = v;
-            }
-            if let Some(v) = cc.show_source_switcher {
-                self.panels.control_center.show_source_switcher = v;
-            }
-            if let Some(v) = cc.show_battery_card {
-                self.panels.control_center.show_battery_card = v;
-            }
-            if let Some(v) = cc.show_power_profiles {
-                self.panels.control_center.show_power_profiles = v;
-            }
-            if let Some(v) = cc.show_media_card {
-                self.panels.control_center.show_media_card = v;
-            }
-            if let Some(v) = cc.show_session_button {
-                self.panels.control_center.show_session_button = v;
-            }
-        }
-        if let Some(bt) = self.legacy_bluetooth.take() {
-            if let Some(v) = bt.panel_width {
-                self.panels.bluetooth.width_px = v;
-            }
-            if let Some(v) = bt.list_height {
-                self.panels.bluetooth.max_list_height_px = v;
-            }
-            if let Some(v) = bt.auto_discover_on_open {
-                self.panels.bluetooth.auto_discovery_on_open = v;
-            }
-        }
-        if let Some(sess) = self.legacy_session.take() {
-            if let Some(v) = sess.panel_width {
-                self.panels.session.width_px = v;
-            }
-            if let Some(v) = sess.lock_command {
-                self.panels.session.lock_command = v;
-            }
-            if let Some(v) = sess.suspend_command {
-                self.panels.session.suspend_command = v;
-            }
-            if let Some(v) = sess.reboot_command {
-                self.panels.session.reboot_command = v;
-            }
-            if let Some(v) = sess.shutdown_command {
-                self.panels.session.shutdown_command = v;
-            }
-            if let Some(v) = sess.confirm_destructive {
-                self.panels.session.require_double_click_confirm = v;
-            }
-            if let Some(v) = sess.show_lock {
-                self.panels.session.show_lock = v;
-            }
-            if let Some(v) = sess.show_suspend {
-                self.panels.session.show_suspend = v;
-            }
-            if let Some(v) = sess.show_logout {
-                self.panels.session.show_logout = v;
-            }
-            if let Some(v) = sess.show_reboot {
-                self.panels.session.show_reboot = v;
-            }
-            if let Some(v) = sess.show_shutdown {
-                self.panels.session.show_shutdown = v;
-            }
-        }
-        if let Some(launch) = self.legacy_launcher.take() {
-            if let Some(v) = launch.panel_width {
-                self.panels.launcher.width_px = v;
-            }
-            if let Some(v) = launch.max_results {
-                self.panels.launcher.max_results = v;
-            }
-            if let Some(v) = launch.max_height {
-                self.panels.launcher.max_height_px = v;
-            }
-            if let Some(v) = launch.show_descriptions {
-                self.panels.launcher.show_descriptions = v;
-            }
-            if let Some(v) = launch.show_icons {
-                self.panels.launcher.show_icons = v;
-            }
-            if let Some(v) = launch.placeholder {
-                self.panels.launcher.placeholder = v;
-            }
-        }
-        if let Some(notif) = self.legacy_notifications.take() {
-            if let Some(v) = notif.enabled {
-                self.panels.notifications.enabled = v;
-                self.panels.toasts.enabled = v;
-            }
-            if let Some(v) = notif.panel_width {
-                self.panels.notifications.width_px = v;
-            }
-            if let Some(v) = notif.list_height {
-                self.panels.notifications.max_list_height_px = v;
-            }
-            if let Some(v) = notif.toast_width {
-                self.panels.toasts.width_px = v;
-            }
-            if let Some(pos) = notif.toast_position {
-                self.panels.toasts.anchor = match pos {
-                    LegacyToastPosition::TopRight => PanelAnchor::TopRight,
-                    LegacyToastPosition::TopLeft => PanelAnchor::TopLeft,
-                    LegacyToastPosition::BottomRight => PanelAnchor::BottomRight,
-                    LegacyToastPosition::BottomLeft => PanelAnchor::BottomLeft,
-                };
-            }
-            if let Some(v) = notif.toast_margin_x {
-                self.panels.toasts.margin_right_px = v;
-            }
-            if let Some(v) = notif.toast_margin_y {
-                self.panels.toasts.margin_top_px = v;
-            }
-            if let Some(v) = notif.default_timeout_ms {
-                self.panels.toasts.default_timeout_ms = v;
-            }
-            if let Some(v) = notif.max_toasts {
-                self.panels.toasts.max_visible = v;
-            }
-            if let Some(v) = notif.dnd_on_startup {
-                self.panels.notifications.dnd_on_startup = v;
-            }
-        }
-        if let Some(tray) = self.legacy_tray.take() {
-            if let Some(v) = tray.enabled {
-                self.bar.modules.tray.visible = v;
-            }
-            if let Some(v) = tray.icon_size {
-                self.bar.modules.tray.icon_size_px = v;
-                self.geometry.icons.tray_icon_px = v;
-            }
-        }
-        if let Some(osd) = self.legacy_osd.take() {
-            if let Some(v) = osd.enabled {
-                self.panels.osd.enabled = v;
-            }
-            if let Some(v) = osd.position {
-                self.panels.osd.anchor = match v {
-                    BarPosition::Top => PanelAnchor::TopCenter,
-                    BarPosition::Bottom => PanelAnchor::BottomCenter,
-                };
-            }
-            if let Some(v) = osd.width {
-                self.panels.osd.width_px = v;
-            }
-            if let Some(v) = osd.margin {
-                self.panels.osd.margin_px = v;
-            }
-            if let Some(v) = osd.timeout_ms {
-                self.panels.osd.timeout_ms = v;
-            }
-            if let Some(v) = osd.volume_step {
-                self.panels.control_center.audio_step_percent = v;
-            }
-            if let Some(v) = osd.brightness_step {
-                self.panels.control_center.brightness_step_percent = v;
-            }
-        }
+    fn sync_compat_from_thin(&mut self) {
+        self.panels.session.lock_command = self.lock_command.clone();
+        self.panels.wallpaper.pictures_dir = Some(self.wallpaper_dir.clone());
+        self.panels.wallpaper.excluded_folders = self.wallpaper_excluded_folders.clone();
+        self.panels.wallpaper.awww_transition_type = self.awww_transition_type.clone();
+        self.panels.wallpaper.awww_transition_fps = self.awww_transition_fps;
+        self.panels.wallpaper.awww_transition_duration = self.awww_transition_duration;
+        self.panels.clipboard.max_entries = self.clipboard_max_entries;
+        self.panels.clipboard.ignore_password_managers = self.clipboard_ignore_passwords;
+        self.panels.notifications.max_history = self.notification_max_history;
+        self.panels.toasts.default_timeout_ms = self.notification_default_timeout_ms;
+        self.panels.control_center.volume_max_percent = self.audio_max_volume_percent;
+        self.panels.control_center.audio_step_percent = self.audio_step_percent;
+        self.panels.control_center.brightness_step_percent = self.brightness_step_percent;
+        self.panels.control_center.fetch_remote_album_art = self.fetch_remote_album_art;
+        self.animations.reduce_motion = self.reduce_motion;
+        self.animations.speed_multiplier = self.animation_speed_multiplier;
     }
 
     pub fn sanitize(mut self) -> Self {
-        self.migrate_legacy_fields();
-        self.schema_version = 2;
+        self.schema_version = 1;
+        if self.lock_command.trim().is_empty() {
+            self.lock_command = default_lock_command();
+        }
+        if self.wallpaper_dir.trim().is_empty() {
+            self.wallpaper_dir = default_wallpaper_dir();
+        }
+        let trans = self.awww_transition_type.trim().to_ascii_lowercase();
+        self.awww_transition_type = if VALID_AWWW_TRANSITIONS.contains(&trans.as_str()) {
+            trans
+        } else {
+            default_awww_transition_type()
+        };
+        self.awww_transition_fps = self.awww_transition_fps.clamp(1, 240);
+        if !self.awww_transition_duration.is_finite() {
+            self.awww_transition_duration = default_awww_transition_duration();
+        }
+        self.awww_transition_duration = self.awww_transition_duration.clamp(0.0, 5.0);
+        self.clipboard_max_entries = self.clipboard_max_entries.clamp(10, 500);
+        self.notification_max_history = self.notification_max_history.clamp(10, 500);
+        self.notification_default_timeout_ms =
+            self.notification_default_timeout_ms.clamp(1000, 30_000);
+        self.audio_max_volume_percent = self.audio_max_volume_percent.clamp(100, 150);
+        self.audio_step_percent = self.audio_step_percent.clamp(1, 25);
+        self.brightness_step_percent = self.brightness_step_percent.clamp(1, 25);
+        if !self.animation_speed_multiplier.is_finite() {
+            self.animation_speed_multiplier = 1.0;
+        }
+        self.animation_speed_multiplier = self.animation_speed_multiplier.clamp(0.25, 4.0);
+        self.source_max_active = self.source_max_active.clamp(1, 128);
+        self.image_max_cache_px = self.image_max_cache_px.clamp(64, 1024);
+
+        self.sync_compat_from_thin();
         self.preset.sanitize();
         self.typography.sanitize();
         self.geometry.sanitize();
@@ -657,9 +1033,9 @@ impl Config {
         self
     }
 
+    #[cfg(test)]
     pub fn from_json_str(raw: &str) -> Result<Self, serde_json::Error> {
-        let cfg: Self = serde_json::from_str(raw)?;
-        Ok(cfg.sanitize())
+        Ok(Self::parse_with_warnings(raw)?.config)
     }
 
     pub fn to_pretty_json(&self) -> Result<String, serde_json::Error> {
@@ -667,11 +1043,64 @@ impl Config {
     }
 
     pub fn load() -> Self {
+        let report = Self::load_with_report();
+        for w in report.warnings {
+            eprintln!("shellie: peringatan config: {w}");
+        }
+        report.config
+    }
+
+    pub fn load_with_report() -> ConfigLoadReport {
         match resolve_config_path() {
-            Some(path) => load_from_path(&path).unwrap_or_default(),
-            None => Self::default(),
+            Some(path) => load_report_from_path(&path).unwrap_or_else(|| ConfigLoadReport {
+                config: Self::default(),
+                warnings: Vec::new(),
+                has_legacy_blocks: false,
+            }),
+            None => ConfigLoadReport {
+                config: Self::default(),
+                warnings: Vec::new(),
+                has_legacy_blocks: false,
+            },
         }
     }
+}
+
+fn suggest_closest_key<'a>(input: &str, candidates: &[&'a str]) -> Option<&'a str> {
+    let input_lc = input.to_ascii_lowercase();
+    let max_dist = (input_lc.len() / 3).clamp(2, 4);
+    let mut best: Option<(&'a str, usize)> = None;
+    for &cand in candidates {
+        let d = levenshtein(&input_lc, &cand.to_ascii_lowercase());
+        if d <= max_dist && best.is_none_or(|(_, bd)| d < bd) {
+            best = Some((cand, d));
+        }
+    }
+    best.map(|(k, _)| k)
+}
+
+fn levenshtein(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    if a.is_empty() {
+        return b.len();
+    }
+    if b.is_empty() {
+        return a.len();
+    }
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut curr = vec![0usize; b.len() + 1];
+    for (i, &ca) in a.iter().enumerate() {
+        curr[0] = i + 1;
+        for (j, &cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            curr[j + 1] = (prev[j + 1] + 1)
+                .min(curr[j] + 1)
+                .min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[b.len()]
 }
 
 fn toggle_layout_item(list: &mut Vec<String>, item: &str, visible: bool, before_hint: &str) {
@@ -701,6 +1130,17 @@ pub(crate) fn expand_tilde(raw: &str) -> PathBuf {
     PathBuf::from(raw)
 }
 
+/// Resolves the primary user config directory (`$XDG_CONFIG_HOME/shellie` or `~/.config/shellie`).
+pub fn user_config_dir() -> PathBuf {
+    if let Some(xdg) = env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(xdg).join("shellie");
+    }
+    if let Some(home) = env::var_os("HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(home).join(".config/shellie");
+    }
+    PathBuf::from("./.config/shellie")
+}
+
 pub fn resolve_config_path() -> Option<PathBuf> {
     let xdg_config = env::var_os("XDG_CONFIG_HOME")
         .filter(|v| !v.is_empty())
@@ -720,10 +1160,10 @@ fn resolve_config_path_from(
 ) -> Option<PathBuf> {
     let mut candidates = Vec::with_capacity(3);
     if let Some(dir) = xdg_config {
-        candidates.push(dir.join("ashell/config.json"));
+        candidates.push(dir.join("shellie/config.json"));
     }
     if let Some(dir) = home {
-        candidates.push(dir.join(".config/ashell/config.json"));
+        candidates.push(dir.join(".config/shellie/config.json"));
     }
     if let Some(dir) = cwd {
         candidates.push(dir.join("config.json"));
@@ -738,10 +1178,10 @@ fn preferred_watch_path() -> Option<PathBuf> {
 
     let xdg_dir = env::var_os("XDG_CONFIG_HOME")
         .filter(|v| !v.is_empty())
-        .map(|v| PathBuf::from(v).join("ashell"));
+        .map(|v| PathBuf::from(v).join("shellie"));
     let home_dir = env::var_os("HOME")
         .filter(|v| !v.is_empty())
-        .map(|v| PathBuf::from(v).join(".config/ashell"));
+        .map(|v| PathBuf::from(v).join(".config/shellie"));
 
     for dir in [xdg_dir, home_dir].into_iter().flatten() {
         if dir.is_dir() {
@@ -751,34 +1191,30 @@ fn preferred_watch_path() -> Option<PathBuf> {
     None
 }
 
-fn load_from_path(path: &Path) -> Option<Config> {
+fn load_report_from_path(path: &Path) -> Option<ConfigLoadReport> {
     let content = match fs::read_to_string(path) {
         Ok(s) => s,
         Err(err) => {
-            eprintln!("ashell: gagal membaca {}: {err}", path.display());
+            eprintln!("shellie: gagal membaca {}: {err}", path.display());
             return None;
         }
     };
-    // Editors that save in-place briefly truncate the file to 0 bytes before writing;
-    // ignore the transient empty snapshot and wait for the follow-up write/ChangesDoneHint.
     if content.trim().is_empty() {
         return None;
     }
-    match Config::from_json_str(&content) {
-        Ok(cfg) => Some(cfg),
+    match Config::parse_with_warnings(&content) {
+        Ok(report) => Some(report),
         Err(err) => {
-            eprintln!("ashell: format {} tidak valid: {err}", path.display());
+            eprintln!("shellie: format {} tidak valid: {err}", path.display());
             None
         }
     }
 }
 
 /// Watches `config.json` via `gio::FileMonitor` (inotify) so edits reload live with zero polling.
-/// If no `config.json` exists yet but `~/.config/ashell/` does, watches that directory so creating
-/// `config.json` later applies immediately.
 pub fn load_and_watch(on_change: impl Fn(Config) + 'static) -> Option<gio::FileMonitor> {
     let path = preferred_watch_path()?;
-    eprintln!("ashell: config watched at {}", path.display());
+    eprintln!("shellie: config watched at {}", path.display());
     let parent = path.parent()?;
     let target_name = path.file_name()?.to_owned();
     let parent_file = gio::File::for_path(parent);
@@ -789,7 +1225,7 @@ pub fn load_and_watch(on_change: impl Fn(Config) + 'static) -> Option<gio::FileM
         Ok(m) => m,
         Err(err) => {
             eprintln!(
-                "ashell: config hot-reload disabled ({}): {err}",
+                "shellie: config hot-reload disabled ({}): {err}",
                 path.display()
             );
             return None;
@@ -810,9 +1246,12 @@ pub fn load_and_watch(on_change: impl Fn(Config) + 'static) -> Option<gio::FileM
                 | FileMonitorEvent::MovedIn
                 | FileMonitorEvent::Renamed
         ) && path.is_file()
-            && let Some(cfg) = load_from_path(&path)
+            && let Some(report) = load_report_from_path(&path)
         {
-            on_change(cfg);
+            for w in report.warnings {
+                eprintln!("shellie: peringatan config: {w}");
+            }
+            on_change(report.config);
         }
     });
 
@@ -825,164 +1264,130 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
-    fn legacy_v03_partial_json_migrates_and_sanitizes() {
+    fn thin_v06_template_config_parses_cleanly_with_zero_warnings() {
+        let raw = include_str!("../../docs/v0.6/template/config.json");
+        let report = Config::parse_with_warnings(raw).unwrap();
+        assert!(report.warnings.is_empty(), "warnings: {:?}", report.warnings);
+        assert!(!report.has_legacy_blocks);
+        let dumped = report.config.to_pretty_json().unwrap();
+        let reparsed = Config::parse_with_warnings(&dumped).unwrap();
+        assert!(reparsed.warnings.is_empty());
+        assert_eq!(report.config, reparsed.config);
+        assert_eq!(reparsed.config.schema_version, 1);
+        assert_eq!(reparsed.config.source_max_active, 32);
+        assert_eq!(reparsed.config.image_max_cache_px, 512);
+        assert!(reparsed.config.safe_mode_on_boot_error);
+        assert!(reparsed.config.power_saver_lite_anim);
+    }
+
+    #[test]
+    fn unknown_key_emits_non_fatal_warning_with_typo_suggestion() {
+        let raw = r#"{
+            "lock_comand": "swaylock",
+            "clipbord_max_entries": 80,
+            "totally_unrelated_xyz_field": true
+        }"#;
+        let report = Config::parse_with_warnings(raw).unwrap();
+        assert_eq!(report.warnings.len(), 3);
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("lock_comand") && w.contains("lock_command"))
+        );
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("clipbord_max_entries") && w.contains("clipboard_max_entries"))
+        );
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("totally_unrelated_xyz_field"))
+        );
+    }
+
+    #[test]
+    fn sanitize_clamps_extreme_v06_values() {
+        let raw = r#"{
+            "awww_transition_type": "invalid",
+            "awww_transition_fps": 0,
+            "awww_transition_duration": 99.0,
+            "clipboard_max_entries": 2,
+            "notification_max_history": 9999,
+            "notification_default_timeout_ms": 50,
+            "audio_max_volume_percent": 250,
+            "audio_step_percent": 0,
+            "brightness_step_percent": 99,
+            "animation_speed_multiplier": 20.0,
+            "source_max_active": 0,
+            "image_max_cache_px": 8000
+        }"#;
+        let cfg = Config::from_json_str(raw).unwrap();
+        assert_eq!(cfg.awww_transition_type, "grow");
+        assert_eq!(cfg.awww_transition_fps, 1);
+        assert_eq!(cfg.awww_transition_duration, 5.0);
+        assert_eq!(cfg.clipboard_max_entries, 10);
+        assert_eq!(cfg.notification_max_history, 500);
+        assert_eq!(cfg.notification_default_timeout_ms, 1000);
+        assert_eq!(cfg.audio_max_volume_percent, 150);
+        assert_eq!(cfg.audio_step_percent, 1);
+        assert_eq!(cfg.brightness_step_percent, 25);
+        assert_eq!(cfg.animation_speed_multiplier, 4.0);
+        assert_eq!(cfg.source_max_active, 1);
+        assert_eq!(cfg.image_max_cache_px, 1024);
+    }
+
+    #[test]
+    fn legacy_v05_and_v03_json_migrates_softly_and_dumps_thin_only() {
         let raw = r##"{
             "preset": "catppuccin-soft",
             "theme": { "font_family": "\"Noto Sans\", sans-serif", "font_size": 99, "bar_opacity": 0.05, "panel_radius": 60, "colors": { "accent_sky": "#AABBCC" } },
-            "bar": { "position": "bottom", "height": 999, "padding_x": 18, "margin_top": 6, "floating_radius": 100, "show_notifications_button": true, "show_wifi_button": true },
-            "clock": { "time_format": "%H:%M:%S" },
-            "workspaces": { "hide_empty": true, "show_names": true },
-            "wallpaper": { "columns": 99, "transition_type": "invalid", "transition_duration": 9.0, "panel_width": 800 },
+            "bar": { "position": "bottom", "height": 999, "padding_x": 18, "margin_top": 6, "floating_radius": 100 },
+            "panels": {
+                "session": { "lock_command": "swaylock -f" },
+                "control_center": { "volume_max_percent": 140, "audio_step_percent": 3 }
+            },
             "clipboard": { "max_entries": 2 },
-            "notifications": { "toast_position": "bottom-left", "max_toasts": 20 },
-            "tray": { "enabled": false, "icon_size": 14 },
-            "osd": { "position": "top", "volume_step": 3 },
-            "animations": { "enabled": false, "reveal_duration_ms": 250 }
+            "animations": { "reduce_motion": true, "speed_multiplier": 1.5 }
         }"##;
 
-        let cfg = Config::from_json_str(raw).unwrap();
+        let report = Config::parse_with_warnings(raw).unwrap();
+        assert!(report.has_legacy_blocks);
+        assert!(report.warnings.iter().any(|w| w.contains("Cold Start v0.6")));
+        let cfg = report.config;
+        assert_eq!(cfg.lock_command, "swaylock -f");
+        assert_eq!(cfg.audio_max_volume_percent, 140);
+        assert_eq!(cfg.audio_step_percent, 3);
+        assert_eq!(cfg.clipboard_max_entries, 10);
+        assert!(cfg.reduce_motion);
+        assert_eq!(cfg.animation_speed_multiplier, 1.5);
         assert_eq!(cfg.preset.name.as_deref(), Some("catppuccin-soft"));
-        assert_eq!(cfg.typography.font_family, "Noto Sans, sans-serif");
-        assert_eq!(cfg.typography.sizes.bar_text_px, 32);
-        assert_eq!(cfg.theme.bar_opacity, 0.1);
-        assert_eq!(cfg.geometry.radii.panel_card_px, 48);
-        assert_eq!(cfg.theme.colors.accent_sky, "#AABBCC");
-        assert_eq!(cfg.theme.colors.bg_surface, "#F9F5F8");
         assert_eq!(cfg.bar.position, BarPosition::Bottom);
         assert_eq!(cfg.bar.height_px, 72);
-        assert_eq!(cfg.geometry.spacing.bar_padding_x_px, 18);
-        assert!(cfg.bar.floating.enabled);
-        assert_eq!(cfg.bar.floating.margin_top_px, 6);
-        assert_eq!(cfg.bar.floating.radius_px, 40);
-        assert!(cfg.bar.modules.window_title.visible);
-        assert!(cfg.bar.layout.right.iter().any(|s| s == "notifications"));
-        assert!(cfg.bar.layout.right.iter().any(|s| s == "wifi"));
-        assert!(!cfg.bar.modules.tray.visible);
-        assert_eq!(cfg.bar.modules.tray.icon_size_px, 14);
-        assert!(cfg.bar.modules.clock.needs_seconds());
-        assert!(!cfg.bar.modules.workspaces.show_empty);
-        assert_eq!(
-            cfg.bar.modules.workspaces.display_mode,
-            WorkspaceDisplayMode::Name
-        );
-        assert_eq!(cfg.panels.wallpaper.columns, 6);
-        assert_eq!(cfg.panels.wallpaper.width_px, 800);
-        assert_eq!(cfg.panels.wallpaper.awww_transition_type, "grow");
-        assert_eq!(cfg.panels.wallpaper.awww_transition_duration, 5.0);
-        assert_eq!(cfg.panels.clipboard.max_entries, 10);
-        assert_eq!(cfg.panels.toasts.anchor, PanelAnchor::BottomLeft);
-        assert_eq!(cfg.panels.toasts.max_visible, 8);
-        assert_eq!(cfg.panels.osd.anchor, PanelAnchor::TopCenter);
-        assert_eq!(cfg.panels.control_center.audio_step_percent, 3);
-        assert_eq!(cfg.animations.effective_reveal_ms(), 0);
 
-        // Serialized canonical dump omits legacy keys.
+        // Serialized canonical dump contains ONLY thin v0.6 keys.
         let dumped = cfg.to_pretty_json().unwrap();
-        assert!(!dumped.contains("\"clock\": {\n    \"time_format\""));
-        assert!(dumped.contains("\"height_px\": 72"));
+        let val: serde_json::Value = serde_json::from_str(&dumped).unwrap();
+        let keys: Vec<&str> = val
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys.len(), KNOWN_CONFIG_KEYS.len());
+        assert!(!dumped.contains("\"theme\""));
+        assert!(!dumped.contains("\"panels\""));
     }
 
     #[test]
-    fn ultra_example_json_parses_cleanly_and_is_idempotent() {
-        let raw = include_str!("../../docs/v2.1/config.ultra.example.json");
-        let parsed: Config = serde_json::from_str(raw).unwrap();
-        let sanitized = parsed.clone().sanitize();
-        assert_eq!(parsed, sanitized);
-        assert_eq!(sanitized.preset.name.as_deref(), Some("pastel-bento"));
-        assert_eq!(sanitized.preset.mode, PresetMode::Extend);
-        assert_eq!(sanitized.panels.launcher.top_offset_px, 96);
-        assert_eq!(sanitized.panels.control_center.volume_max_percent, 120);
-        assert_eq!(
-            sanitized.bar.modules.clock.on_click_overlay.as_deref(),
-            Some("notifications")
-        );
-        assert_eq!(sanitized.animations.stagger.offset_y_px, 10.0);
-    }
-
-    #[test]
-    fn config_example_json_parses_cleanly() {
+    fn config_example_json_parses_cleanly_and_is_thin() {
         let raw = include_str!("../../config.example.json");
-        let parsed: Config = serde_json::from_str(raw).unwrap();
-        let sanitized = parsed.clone().sanitize();
-        assert_eq!(parsed, sanitized);
-    }
-
-    #[test]
-    fn sanitize_clamps_extreme_v21_values() {
-        let raw = r#"{
-            "typography": { "scale": 9.0, "sizes": { "bar_text_px": 2, "osd_value_px": 200 }, "weights": { "bold": 50 } },
-            "geometry": {
-                "radii": { "panel_card_px": -5, "pill_px": 99999 },
-                "borders": { "style": "wavy", "panel_width_px": 99 },
-                "icons": { "tray_icon_px": 2 }
-            },
-            "theme": { "bar_opacity": 0.01, "panel_opacity": 5.0, "backdrop_dim_opacity": 0.99 },
-            "bar": { "height_px": 5, "floating": { "enabled": true, "margin_top_px": 500, "radius_px": -2 } },
-            "panels": {
-                "wallpaper": { "width_px": 100, "columns": 20, "awww_transition_fps": 0 },
-                "control_center": { "volume_max_percent": 250, "audio_step_percent": 0 },
-                "toasts": { "default_timeout_ms": 100, "critical_timeout_ms": 50 },
-                "osd": { "height_px": 4, "bar_height_px": 99 }
-            },
-            "animations": { "speed_multiplier": 99.0, "stagger": { "offset_y_px": 999.0 } }
-        }"#;
-        let cfg = Config::from_json_str(raw).unwrap();
-        assert_eq!(cfg.typography.scale, 1.8);
-        assert_eq!(cfg.typography.sizes.bar_text_px, 8);
-        assert_eq!(cfg.typography.sizes.osd_value_px, 36);
-        assert_eq!(cfg.typography.weights.bold, 100);
-        assert_eq!(cfg.geometry.radii.panel_card_px, 0);
-        assert_eq!(cfg.geometry.radii.pill_px, 9999);
-        assert_eq!(cfg.geometry.borders.style, "solid");
-        assert_eq!(cfg.geometry.borders.panel_width_px, 8);
-        assert_eq!(cfg.geometry.icons.tray_icon_px, 10);
-        assert_eq!(cfg.theme.bar_opacity, 0.1);
-        assert_eq!(cfg.theme.panel_opacity, 1.0);
-        assert_eq!(cfg.theme.backdrop_dim_opacity, 0.85);
-        assert_eq!(cfg.bar.height_px, 22);
-        assert_eq!(cfg.bar.floating.margin_top_px, 64);
-        assert_eq!(cfg.bar.floating.radius_px, 0);
-        assert_eq!(cfg.panels.wallpaper.width_px, 420);
-        assert_eq!(cfg.panels.wallpaper.columns, 6);
-        assert_eq!(cfg.panels.wallpaper.awww_transition_fps, 1);
-        assert_eq!(cfg.panels.control_center.volume_max_percent, 150);
-        assert_eq!(cfg.panels.control_center.audio_step_percent, 1);
-        assert_eq!(cfg.panels.toasts.default_timeout_ms, 1000);
-        assert_eq!(cfg.panels.toasts.critical_timeout_ms, 1000);
-        assert_eq!(cfg.panels.osd.height_px, 28);
-        assert_eq!(cfg.panels.osd.bar_height_px, 24);
-        assert_eq!(cfg.animations.speed_multiplier, 4.0);
-        assert_eq!(cfg.animations.stagger.offset_y_px, 64.0);
-    }
-
-    #[test]
-    fn v03_config_without_v2_animations_fields_uses_smooth_defaults() {
-        let minimal = Config::from_json_str("{}").unwrap();
-        assert!(minimal.animations.enabled);
-        assert!(!minimal.animations.reduce_motion);
-        assert!(minimal.animations.spring_presets.contains_key("bento"));
-        assert!(minimal.animations.spring_presets.contains_key("snappy"));
-        assert!(minimal.animations.spring_presets.contains_key("bouncy"));
-        assert!(minimal.animations.spring_presets.contains_key("silky"));
-
-        let v2_partial = r##"{
-            "animations": {
-                "enabled": true,
-                "reduce_motion": false,
-                "speed_multiplier": 1.2,
-                "reveal_duration_ms": 300,
-                "panels": {
-                    "control_center": {
-                        "open": { "kind": "hinge-3d", "spring": "bento" },
-                        "close": { "kind": "slide-edge", "spring": "snappy" }
-                    }
-                }
-            }
-        }"##;
-        let cfg = Config::from_json_str(v2_partial).unwrap();
-        let cc = cfg.animations.resolve_panel("control_center", false, 0.85);
-        assert_eq!(cc.open.perspective, 900.0);
-        assert!(cc.close.slide_edge.is_some());
+        let report = Config::parse_with_warnings(raw).unwrap();
+        assert!(report.warnings.is_empty());
+        assert!(!report.has_legacy_blocks);
     }
 
     #[test]
@@ -991,7 +1396,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = std::env::temp_dir().join(format!("ashell_cfg_test_{nanos}"));
+        let root = std::env::temp_dir().join(format!("shellie_cfg_test_{nanos}"));
         let xdg = root.join("xdg");
         let home = root.join("home");
         let cwd = root.join("cwd");
@@ -1009,7 +1414,7 @@ mod tests {
             Some(cwd_cfg)
         );
 
-        let home_cfg = home.join(".config/ashell/config.json");
+        let home_cfg = home.join(".config/shellie/config.json");
         fs::create_dir_all(home_cfg.parent().unwrap()).unwrap();
         fs::write(&home_cfg, "{}").unwrap();
         assert_eq!(
@@ -1017,7 +1422,7 @@ mod tests {
             Some(home_cfg)
         );
 
-        let xdg_cfg = xdg.join("ashell/config.json");
+        let xdg_cfg = xdg.join("shellie/config.json");
         fs::create_dir_all(xdg_cfg.parent().unwrap()).unwrap();
         fs::write(&xdg_cfg, "{}").unwrap();
         assert_eq!(

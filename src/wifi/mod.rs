@@ -41,7 +41,7 @@ impl WifiHandle {
             .name("wifi-worker".into())
             .spawn(move || run_worker(cmd_rx, worker_tx, worker_gen))
         {
-            eprintln!("ashell: gagal spawn wifi-worker: {err}");
+            eprintln!("shellie: gagal spawn wifi-worker: {err}");
         }
 
         let mon_stop = Arc::clone(&self.stopping);
@@ -50,7 +50,7 @@ impl WifiHandle {
             .name("wifi-monitor".into())
             .spawn(move || run_monitor(ev_tx, mon_stop, mon_child))
         {
-            eprintln!("ashell: gagal spawn wifi-monitor: {err}");
+            eprintln!("shellie: gagal spawn wifi-monitor: {err}");
         }
     }
 
@@ -116,7 +116,7 @@ fn run_monitor(
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(err) => {
-                eprintln!("ashell: gagal menjalankan nmcli monitor: {err}");
+                eprintln!("shellie: gagal menjalankan nmcli monitor: {err}");
                 if stopping.load(Ordering::SeqCst) || ev_tx.is_closed() {
                     return;
                 }

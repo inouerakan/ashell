@@ -24,6 +24,7 @@ pub enum AudioOsdKind {
 
 #[derive(Debug)]
 pub enum AudioCommand {
+    #[allow(dead_code)]
     Refresh,
     SetVolume(u8),
     StepVolume { delta: i8, show_osd: bool },

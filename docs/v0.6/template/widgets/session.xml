@@ -1,0 +1,81 @@
+<!-- shellie-template: v0.6 -->
+<window xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:noNamespaceSchemaLocation="../shellie.xsd"
+        xmlns:class="urn:shellie:class"
+        xmlns:on="urn:shellie:on"
+        name="shellie-session"
+        output="focused"
+        layer="overlay"
+        anchor="top right"
+        follow-bar="true"
+        bar-gap="8"
+        margin-right="12"
+        exclusive="false"
+        keyboard="exclusive"
+        overlay-group="true"
+        lazy-mount="true"
+        visible="overlay.active == 'session'"
+        anim-in="shader('silk-bloom.glsl', duration: 380ms, origin: 'top right')"
+        anim-out="shader('pop-burst.glsl', duration: 420ms)">
+  <state name="confirm_action" default="''" />
+  <bind key="Escape" action="overlay.close()" />
+
+  <box orientation="vertical" class="panel-surface" spacing="12" width="320">
+    <PanelHeader title="Session" subtitle="Klik 2x untuk aksi daya" />
+
+    <box orientation="vertical" spacing="8">
+      <button class="row-item" on:click="shell.lock()">
+        <box spacing="10" valign="center">
+          <box class="icon-badge badge-sky" halign="center" valign="center" hexpand="false" vexpand="false">
+            <icon name="system-lock-screen-symbolic" size="16" hexpand="true" vexpand="true" halign="center" valign="center" />
+          </box>
+          <label text="Lock Screen" class="row-title" hexpand="true" halign="start" />
+        </box>
+      </button>
+
+      <button class="row-item"
+              class:confirming="state.confirm_action == 'suspend'"
+              on:click="state.confirm_action == 'suspend' ? shell.spawn('systemctl suspend') : state.set('confirm_action', 'suspend')">
+        <box spacing="10" valign="center">
+          <box class="icon-badge badge-lavender" halign="center" valign="center" hexpand="false" vexpand="false">
+            <icon name="weather-clear-night-symbolic" size="16" hexpand="true" vexpand="true" halign="center" valign="center" />
+          </box>
+          <label text="{{ state.confirm_action == 'suspend' ? 'Konfirmasi Suspend?' : 'Suspend' }}" class="row-title" hexpand="true" halign="start" />
+        </box>
+      </button>
+
+      <button class="row-item"
+              class:confirming="state.confirm_action == 'logout'"
+              on:click="state.confirm_action == 'logout' ? niri.quit() : state.set('confirm_action', 'logout')">
+        <box spacing="10" valign="center">
+          <box class="icon-badge badge-butter" halign="center" valign="center" hexpand="false" vexpand="false">
+            <icon name="system-log-out-symbolic" size="16" hexpand="true" vexpand="true" halign="center" valign="center" />
+          </box>
+          <label text="{{ state.confirm_action == 'logout' ? 'Konfirmasi Logout?' : 'Logout Niri' }}" class="row-title" hexpand="true" halign="start" />
+        </box>
+      </button>
+
+      <button class="row-item"
+              class:confirming="state.confirm_action == 'reboot'"
+              on:click="state.confirm_action == 'reboot' ? shell.spawn('systemctl reboot') : state.set('confirm_action', 'reboot')">
+        <box spacing="10" valign="center">
+          <box class="icon-badge badge-peach" halign="center" valign="center" hexpand="false" vexpand="false">
+            <icon name="system-reboot-symbolic" size="16" hexpand="true" vexpand="true" halign="center" valign="center" />
+          </box>
+          <label text="{{ state.confirm_action == 'reboot' ? 'Konfirmasi Reboot?' : 'Reboot' }}" class="row-title" hexpand="true" halign="start" />
+        </box>
+      </button>
+
+      <button class="row-item"
+              class:confirming="state.confirm_action == 'shutdown'"
+              on:click="state.confirm_action == 'shutdown' ? shell.spawn('systemctl poweroff') : state.set('confirm_action', 'shutdown')">
+        <box spacing="10" valign="center">
+          <box class="icon-badge badge-coral" halign="center" valign="center" hexpand="false" vexpand="false">
+            <icon name="system-shutdown-symbolic" size="16" hexpand="true" vexpand="true" halign="center" valign="center" />
+          </box>
+          <label text="{{ state.confirm_action == 'shutdown' ? 'Konfirmasi Shutdown?' : 'Shutdown' }}" class="row-title" hexpand="true" halign="start" />
+        </box>
+      </button>
+    </box>
+  </box>
+</window>

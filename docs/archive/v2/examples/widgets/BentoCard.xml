@@ -1,0 +1,10 @@
+<!-- Contoh Reusable Component: components/BentoCard.xml -->
+<component name="BentoCard" props="title, subtitle='', accent='subtle'">
+  <box orientation="vertical" class="bento-card accent-{{ accent }}" spacing="8">
+    <box class="bento-header" spacing="6">
+      <label text="{{ title }}" class="bento-title" hexpand="true" halign="start" />
+      <label if="subtitle != ''" text="{{ subtitle }}" class="bento-sub" />
+    </box>
+    <slot />
+  </box>
+</component>

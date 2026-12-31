@@ -12,7 +12,7 @@ use gtk4::glib;
 
 use crate::config::Config;
 
-use super::compiler::{CompiledRuntime, compile_windows};
+use super::compiler::{CompiledRuntime, compile_windows_with_opts};
 use super::lazy::ServicePlan;
 use super::source::SourceManager;
 use super::state_bus::StateBus;
@@ -39,18 +39,18 @@ impl LoadedBundle {
     }
 }
 
-/// Resolves standard user declarative directories (`~/.config/ashell/components` and
-/// `~/.config/ashell/widgets`, honoring `$XDG_CONFIG_HOME` when set).
+/// Resolves standard user declarative directories (`~/.config/shellie/components` and
+/// `~/.config/shellie/widgets`, honoring `$XDG_CONFIG_HOME` when set).
 pub fn default_declarative_dirs() -> (Vec<PathBuf>, Vec<PathBuf>) {
     let mut comp_dirs = Vec::new();
     let mut widget_dirs = Vec::new();
 
     if let Some(xdg) = env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
-        let base = PathBuf::from(xdg).join("ashell");
+        let base = PathBuf::from(xdg).join("shellie");
         comp_dirs.push(base.join("components"));
         widget_dirs.push(base.join("widgets"));
     } else if let Some(home) = env::var_os("HOME").filter(|v| !v.is_empty()) {
-        let base = PathBuf::from(home).join(".config/ashell");
+        let base = PathBuf::from(home).join(".config/shellie");
         comp_dirs.push(base.join("components"));
         widget_dirs.push(base.join("widgets"));
     }
@@ -146,9 +146,10 @@ pub fn load_bundle_from_paths(
         Err(err) => return Err(vec![err]),
     };
 
-    // 4. Extract `<source>` definitions and compute static Lazy Service Activation plan.
+    // 4. Extract `<source>` definitions (tagging parent overlay if scoped inside one)
+    // and compute static Lazy Service Activation plan.
     let mut sources = Vec::new();
-    collect_sources(&expanded_nodes, &mut sources);
+    collect_sources(&expanded_nodes, None, &mut sources);
     let service_plan = ServicePlan::analyze(&expanded_nodes);
 
     Ok(LoadedBundle {
@@ -185,17 +186,49 @@ fn collect_xml_files(dirs: &[PathBuf]) -> Vec<PathBuf> {
     files
 }
 
-fn collect_sources(nodes: &[TemplateNode], out: &mut Vec<SourceDef>) {
+fn collect_sources(
+    nodes: &[TemplateNode],
+    parent_overlay: Option<&str>,
+    out: &mut Vec<SourceDef>,
+) {
     for node in nodes {
         match node {
-            TemplateNode::Source(src) => out.push(src.clone()),
-            TemplateNode::Element(el) => collect_sources(&el.children, out),
-            TemplateNode::If { children, .. } | TemplateNode::For { children, .. } => {
-                collect_sources(children, out);
+            TemplateNode::Source(src) => {
+                let mut cloned = src.clone();
+                if cloned.owner_overlay.is_none() {
+                    cloned.owner_overlay = parent_overlay.map(str::to_owned);
+                }
+                out.push(cloned);
             }
-            TemplateNode::Slot { .. } => {}
+            TemplateNode::Element(el) => {
+                let next_overlay = if el.tag == "window" {
+                    extract_overlay_name(el.static_attr("visible"))
+                        .or_else(|| parent_overlay.map(str::to_owned))
+                } else {
+                    parent_overlay.map(str::to_owned)
+                };
+                collect_sources(&el.children, next_overlay.as_deref(), out);
+            }
+            TemplateNode::If { children, .. }
+            | TemplateNode::For { children, .. }
+            | TemplateNode::List { children, .. } => {
+                collect_sources(children, parent_overlay, out);
+            }
+            TemplateNode::Slot { .. } | TemplateNode::State { .. } | TemplateNode::Bind { .. } => {}
         }
     }
+}
+
+/// Extracts `'wifi'` from `visible="overlay.active == 'wifi'"`.
+fn extract_overlay_name(visible_expr: Option<&str>) -> Option<String> {
+    let raw = visible_expr?.trim();
+    let (_, rhs) = raw.split_once("overlay.active")?;
+    let rhs = rhs.trim().strip_prefix("==")?.trim();
+    let unquoted = rhs
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+        .or_else(|| rhs.strip_prefix('"').and_then(|s| s.strip_suffix('"')))?;
+    (!unquoted.is_empty()).then(|| unquoted.to_owned())
 }
 
 struct HostInner {
@@ -214,8 +247,8 @@ struct HostInner {
     _monitors: Vec<gio::FileMonitor>,
 }
 
-/// Manages declarative user widgets from `~/.config/ashell/widgets/*.xml` and
-/// `~/.config/ashell/components/*.xml` with `gio::FileMonitor` atomic hot-reload
+/// Manages declarative user widgets from `~/.config/shellie/widgets/*.xml` and
+/// `~/.config/shellie/components/*.xml` with `gio::FileMonitor` atomic hot-reload
 /// (0 polling, keeps last valid UI intact on syntax errors, reaps all `<source>` processes on exit).
 #[derive(Clone)]
 pub struct DeclarativeHost {
@@ -251,7 +284,7 @@ impl DeclarativeHost {
     }
 
     /// Registers a hook invoked (debounced) when any watched `.xml`, `.css`, `.json`, or `.glsl`
-    /// file changes inside `~/.config/ashell/` or the active preset directory.
+    /// file changes inside `~/.config/shellie/` or the active preset directory.
     pub fn set_on_fs_change(&self, cb: impl Fn() + 'static) {
         self.inner.borrow_mut().on_fs_change = Some(Rc::new(cb));
     }
@@ -270,12 +303,15 @@ impl DeclarativeHost {
         extra_watch_dirs: Vec<PathBuf>,
         allow_sources: bool,
     ) {
-        let (app, bus, anim_cfg) = {
+        let (app, bus, anim_cfg, source_max_active, image_max_cache_px) = {
             let guard = self.inner.borrow();
+            let cfg = guard.config.borrow();
             (
                 guard.app.clone(),
                 guard.bus.clone(),
-                guard.config.borrow().animations.clone(),
+                cfg.animations.clone(),
+                cfg.source_max_active,
+                cfg.image_max_cache_px,
             )
         };
 
@@ -284,14 +320,20 @@ impl DeclarativeHost {
             None
         } else {
             if allow_sources {
-                new_sources.spawn_all(&bundle.sources, &bus);
+                new_sources.spawn_all_with_limit(&bundle.sources, &bus, source_max_active);
             } else if !bundle.sources.is_empty() {
                 eprintln!(
-                    "ashell: {} <source> diblokir (preset belum di-trust; jalankan `ashell preset trust <nama>`)",
+                    "shellie: {} <source> diblokir (preset belum di-trust; jalankan `shellie preset trust <nama>`)",
                     bundle.sources.len()
                 );
             }
-            let rt = compile_windows(&app, &bundle.expanded_nodes, &bus, &anim_cfg);
+            let rt = compile_windows_with_opts(
+                &app,
+                &bundle.expanded_nodes,
+                &bus,
+                &anim_cfg,
+                image_max_cache_px,
+            );
             let mut ns: Vec<&str> = bundle
                 .service_plan
                 .namespaces
@@ -300,7 +342,7 @@ impl DeclarativeHost {
                 .collect();
             ns.sort_unstable();
             eprintln!(
-                "ashell: memuat {} widget XML ({} window, {} komponen, {} source, services: [{}])",
+                "shellie: memuat {} widget XML ({} window, {} komponen, {} source, services: [{}])",
                 bundle.widget_files.len(),
                 rt.window_count(),
                 bundle.component_count,
@@ -330,6 +372,83 @@ impl DeclarativeHost {
         self.inner.borrow().service_plan.clone()
     }
 
+    pub fn toggle_window(&self, name: &str) -> bool {
+        self.inner
+            .borrow()
+            .runtime
+            .as_ref()
+            .is_some_and(|rt| rt.toggle_window(name))
+    }
+
+    /// Formats a live performance summary for `shellie inspect --perf`.
+    pub fn perf_report(&self) -> String {
+        let guard = self.inner.borrow();
+        let mut out = String::new();
+
+        out.push_str("=== WINDOWS ===\n");
+        if let Some(ref rt) = guard.runtime {
+            let snaps = rt.perf_snapshots();
+            if snaps.is_empty() {
+                out.push_str("  (tidak ada window deklaratif aktif)\n");
+            } else {
+                out.push_str(&format!(
+                    "  {:<22} {:<10} {:<11} {:>8} {:>8}\n",
+                    "NAME", "OUTPUT", "STATUS", "WIDGETS", "SUBS"
+                ));
+                for s in snaps {
+                    let st = if s.mounted { "mounted" } else { "unmounted" };
+                    let out_lbl = if s.output.is_empty() { "-" } else { s.output.as_str() };
+                    out.push_str(&format!(
+                        "  {:<22} {:<10} {:<11} {:>8} {:>8}\n",
+                        s.name, out_lbl, st, s.widget_count, s.subscription_count
+                    ));
+                }
+            }
+        } else {
+            out.push_str("  (tidak ada window deklaratif aktif)\n");
+        }
+
+        out.push_str("\n=== SOURCES ===\n");
+        let srcs = guard.sources.perf_snapshots();
+        if srcs.is_empty() {
+            out.push_str("  (0 source aktif)\n");
+        } else {
+            out.push_str(&format!(
+                "  {:<18} {:<12} {:<8} {:>7} {:>8} {:>10} {:>9}\n",
+                "NAME", "TYPE", "STATUS", "UPD/10S", "LAST_MS", "THROTTLED", "TRUNCATED"
+            ));
+            for s in srcs {
+                let st = if s.active { "active" } else { "paused" };
+                out.push_str(&format!(
+                    "  {:<18} {:<12} {:<8} {:>7} {:>8} {:>10} {:>9}\n",
+                    s.name,
+                    s.kind,
+                    st,
+                    s.updates_last_10s,
+                    s.last_exec_ms,
+                    s.throttled_count,
+                    s.truncated_lines
+                ));
+            }
+        }
+
+        let anim = crate::anim::shader::anim_perf_snapshot();
+        out.push_str("\n=== ANIMATIONS & SHADERS ===\n");
+        out.push_str(&format!(
+            "  active_tick_callbacks = {}\n  active_gl_areas       = {}\n  shader_fallbacks      = {}\n  power_saver_downgrade = {}\n",
+            anim.active_ticks,
+            anim.active_gl_areas,
+            anim.shader_fallbacks,
+            anim.power_saver_downgrade
+        ));
+        out.push_str(&format!(
+            "  total_statebus_subs   = {}\n  pending_coalesced     = {}\n",
+            guard.bus.subscriber_count(),
+            guard.bus.pending_coalesced_count()
+        ));
+        out
+    }
+
     /// Re-reads and validates all XML files atomically. If valid, swaps in the new GTK windows
     /// and `<source>` runners; if invalid, logs clear `file:line:col` errors and preserves the
     /// currently running UI untouched.
@@ -343,7 +462,7 @@ impl DeclarativeHost {
             Ok(b) => b,
             Err(errors) => {
                 eprintln!(
-                    "ashell: gagal memuat widget XML (mempertahankan tampilan terakhir yang valid):"
+                    "shellie: gagal memuat widget XML (mempertahankan tampilan terakhir yang valid):"
                 );
                 for err in errors {
                     eprintln!("  - {err}");
@@ -352,12 +471,15 @@ impl DeclarativeHost {
             }
         };
 
-        let (app, bus, anim_cfg) = {
+        let (app, bus, anim_cfg, source_max_active, image_max_cache_px) = {
             let guard = self.inner.borrow();
+            let cfg = guard.config.borrow();
             (
                 guard.app.clone(),
                 guard.bus.clone(),
-                guard.config.borrow().animations.clone(),
+                cfg.animations.clone(),
+                cfg.source_max_active,
+                cfg.image_max_cache_px,
             )
         };
 
@@ -365,8 +487,14 @@ impl DeclarativeHost {
         let new_runtime = if bundle.is_empty() {
             None
         } else {
-            new_sources.spawn_all(&bundle.sources, &bus);
-            let rt = compile_windows(&app, &bundle.expanded_nodes, &bus, &anim_cfg);
+            new_sources.spawn_all_with_limit(&bundle.sources, &bus, source_max_active);
+            let rt = compile_windows_with_opts(
+                &app,
+                &bundle.expanded_nodes,
+                &bus,
+                &anim_cfg,
+                image_max_cache_px,
+            );
             let mut ns: Vec<&str> = bundle
                 .service_plan
                 .namespaces
@@ -375,7 +503,7 @@ impl DeclarativeHost {
                 .collect();
             ns.sort_unstable();
             eprintln!(
-                "ashell: memuat {} widget XML ({} window, {} komponen, {} source, services: [{}])",
+                "shellie: memuat {} widget XML ({} window, {} komponen, {} source, services: [{}])",
                 bundle.widget_files.len(),
                 rt.window_count(),
                 bundle.component_count,
@@ -455,8 +583,8 @@ impl DeclarativeHost {
             .chain(widget_dirs.iter())
             .chain(extra_dirs.iter())
         {
-            // Walk up at most 2 ancestors (`widgets` -> `ashell` -> `.config`) so creating
-            // `~/.config/ashell/widgets/` while ashell is already running triggers hot-reload.
+            // Walk up at most 2 ancestors (`widgets` -> `shellie` -> `.config`) so creating
+            // `~/.config/shellie/widgets/` while shellie is already running triggers hot-reload.
             let mut probe = Some(dir.as_path());
             for _ in 0..=2 {
                 if let Some(p) = probe {
@@ -536,7 +664,7 @@ fn is_xml_or_declarative_dir(path: Option<&Path>) -> bool {
     }
     p.file_name()
         .and_then(|n| n.to_str())
-        .is_some_and(|name| matches!(name, "ashell" | "widgets" | "components" | "presets" | "shaders"))
+        .is_some_and(|name| matches!(name, "shellie" | "widgets" | "components" | "presets" | "shaders"))
 }
 
 #[cfg(test)]
@@ -550,7 +678,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = std::env::temp_dir().join(format!("ashell_dsl_loader_{nanos}"));
+        let root = std::env::temp_dir().join(format!("shellie_dsl_loader_{nanos}"));
         let comp_dir = root.join("components");
         let widget_dir = root.join("widgets");
         fs::create_dir_all(&comp_dir).unwrap();
@@ -558,12 +686,12 @@ mod tests {
 
         fs::write(
             comp_dir.join("BentoCard.xml"),
-            include_str!("../../docs/v2/examples/widgets/BentoCard.xml"),
+            include_str!("../../docs/archive/v2/examples/widgets/BentoCard.xml"),
         )
         .unwrap();
         fs::write(
             widget_dir.join("mini-media.xml"),
-            include_str!("../../docs/v2/examples/widgets/mini-media.xml"),
+            include_str!("../../docs/archive/v2/examples/widgets/mini-media.xml"),
         )
         .unwrap();
 

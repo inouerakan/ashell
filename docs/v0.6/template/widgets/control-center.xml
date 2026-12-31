@@ -1,0 +1,131 @@
+<!-- shellie-template: v0.6 -->
+<window xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:noNamespaceSchemaLocation="../shellie.xsd"
+        xmlns:class="urn:shellie:class"
+        xmlns:on="urn:shellie:on"
+        name="shellie-control-center"
+        output="focused"
+        layer="overlay"
+        anchor="top right"
+        follow-bar="true"
+        bar-gap="8"
+        margin-right="12"
+        exclusive="false"
+        keyboard="exclusive"
+        overlay-group="true"
+        lazy-mount="true"
+        stagger="true"
+        visible="overlay.active == 'control-center'"
+        anim-in="shader('silk-bloom.glsl', duration: 390ms, origin: 'top right')"
+        anim-out="shader('pop-burst.glsl', duration: 430ms)">
+  <bind key="Escape" action="overlay.close()" />
+
+  <box orientation="vertical" class="panel-surface" spacing="12" width="380">
+    <PanelHeader title="Control Center" subtitle="{{ power.present ? power.summary : '' }}">
+      <button class="circle-btn" tooltip="Session" on:click="overlay.toggle('session', $output)">
+        <icon name="system-shutdown-symbolic" size="15" />
+      </button>
+    </PanelHeader>
+
+    <!-- 1. Quick Tiles -->
+    <grid columns="2" row-spacing="8" col-spacing="8" homogeneous="true">
+      <button class="tile-btn"
+              class:active="wifi.connected"
+              on:click="overlay.toggle('wifi', $output)">
+        <box spacing="8" valign="center">
+          <box class="icon-badge" halign="center" valign="center" hexpand="false" vexpand="false">
+            <icon name="{{ wifi.icon }}" size="16" hexpand="true" vexpand="true" halign="center" valign="center" />
+          </box>
+          <box orientation="vertical" spacing="1" hexpand="true">
+            <label text="Wi-Fi" class="bento-title" halign="start" />
+            <label text="{{ wifi.connected ? wifi.ssid : 'Terputus' }}" class="bento-sub" halign="start" ellipsize="end" />
+          </box>
+        </box>
+      </button>
+
+      <button class="tile-btn"
+              if="bluetooth.available"
+              class:active="bluetooth.powered"
+              on:click="overlay.toggle('bluetooth', $output)">
+        <box spacing="8" valign="center">
+          <box class="icon-badge" halign="center" valign="center" hexpand="false" vexpand="false">
+            <icon name="{{ bluetooth.powered ? 'bluetooth-active-symbolic' : 'bluetooth-disabled-symbolic' }}" size="16" hexpand="true" vexpand="true" halign="center" valign="center" />
+          </box>
+          <box orientation="vertical" spacing="1" hexpand="true">
+            <label text="Bluetooth" class="bento-title" halign="start" />
+            <label text="{{ bluetooth.powered ? (bluetooth.connected_count + ' terhubung') : 'Mati' }}" class="bento-sub" halign="start" />
+          </box>
+        </box>
+      </button>
+    </grid>
+
+    <!-- 2. Sliders -->
+    <BentoCard title="Suara &amp; Layar">
+      <box orientation="vertical" spacing="10">
+        <box spacing="8" valign="center">
+          <button class="circle-btn chip" on:click="audio.toggle_mute()">
+            <icon name="{{ audio.icon }}" size="15" />
+          </button>
+          <slider class="slider-volume" min="0" max="120" step="1" value="audio.volume" hexpand="true" on:change="audio.set_volume($value)" />
+          <label class="slider-label" text="{{ audio.volume | round }}%" width="38" halign="end" />
+        </box>
+
+        <box spacing="8" valign="center">
+          <button class="circle-btn chip" on:click="audio.toggle_mic_mute()">
+            <icon name="{{ audio.mic_muted ? 'microphone-sensitivity-muted-symbolic' : 'audio-input-microphone-symbolic' }}" size="15" />
+          </button>
+          <slider class="slider-mic" min="0" max="100" step="1" value="audio.mic_volume" hexpand="true" on:change="audio.set_mic_volume($value)" />
+          <label class="slider-label" text="{{ audio.mic_volume | round }}%" width="38" halign="end" />
+        </box>
+
+        <box spacing="8" valign="center" if="brightness.available">
+          <button class="circle-btn chip" hexpand="false" vexpand="false">
+            <icon name="{{ brightness.icon }}" size="15" />
+          </button>
+          <slider class="slider-bright" min="1" max="100" step="1" value="brightness.percent" hexpand="true" on:change="brightness.set($value)" />
+          <label class="slider-label" text="{{ brightness.percent | round }}%" width="38" halign="end" />
+        </box>
+      </box>
+    </BentoCard>
+
+    <!-- 3. Media MPRIS -->
+    <if test="media.has_player">
+      <BentoCard accent="lavender">
+        <box spacing="10" valign="center">
+          <image if="media.art_url != ''" src="{{ media.art_url }}" width="48" height="48" fit="cover" class="album-art" />
+          <box orientation="vertical" spacing="2" hexpand="true" valign="center">
+            <label if="media.player != ''" text="{{ media.player }}" class="media-player-tag" halign="start" ellipsize="end" />
+            <label text="{{ media.title | truncate(28) }}" class="bento-title" halign="start" ellipsize="end" />
+            <label if="media.artist != ''" text="{{ media.artist | truncate(26) }}" class="bento-sub" halign="start" ellipsize="end" />
+          </box>
+          <box spacing="6" valign="center">
+            <button class="media-btn" on:click="media.prev()">
+              <icon name="media-skip-backward-symbolic" size="14" />
+            </button>
+            <button class="media-play-btn" on:click="media.toggle()">
+              <icon name="{{ media.playing ? 'media-playback-pause-symbolic' : 'media-playback-start-symbolic' }}" size="15" />
+            </button>
+            <button class="media-btn" on:click="media.next()">
+              <icon name="media-skip-forward-symbolic" size="14" />
+            </button>
+          </box>
+        </box>
+      </BentoCard>
+    </if>
+
+    <!-- 4. Power Profiles -->
+    <if test="power.profiles_available">
+      <BentoCard title="Power Profile" subtitle="{{ power.profile }}">
+        <box spacing="6" homogeneous="true">
+          <for each="prof in power.profiles" key="prof">
+            <button class="pill-btn"
+                    class:active="power.profile == prof"
+                    on:click="power.set_profile(prof)">
+              <label text="{{ prof }}" />
+            </button>
+          </for>
+        </box>
+      </BentoCard>
+    </if>
+  </box>
+</window>

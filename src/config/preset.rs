@@ -1,6 +1,6 @@
 use serde::{Deserialize, Deserializer, Serialize};
 
-/// Controls how a user's `config.json` and `~/.config/ashell/widgets/` interact with the active preset.
+/// Controls how a user's `config.json` and `~/.config/shellie/widgets/` interact with the active preset.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PresetMode {
@@ -13,7 +13,7 @@ pub enum PresetMode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PresetSelectionConfig {
     /// Explicit preset name when set in `config.json`. `None` defers to persisted
-    /// `ashell preset use` state or embedded `pastel-bento`.
+    /// `shellie preset use` state or embedded `pastel-bento`.
     pub name: Option<String>,
     pub mode: PresetMode,
     /// Tracks whether `mode` was explicitly set in `config.json`. When `None`, the active
@@ -51,6 +51,7 @@ impl PresetSelectionConfig {
 
     /// Resolves the effective preset mode: explicit `config.json` `preset.mode` overrides
     /// `preset.json`; otherwise the manifest's declared `mode` is used.
+    #[allow(dead_code)]
     pub fn effective_mode(&self, manifest_mode: PresetMode) -> PresetMode {
         self.mode_override.unwrap_or(manifest_mode)
     }

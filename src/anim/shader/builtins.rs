@@ -129,6 +129,10 @@ vec4 transition_color(vec2 uv) {
 }
 "#;
 
+pub const SILK_BLOOM_GLSL: &str = include_str!("../../../docs/v0.6/template/shaders/silk-bloom.glsl");
+
+pub const POP_BURST_GLSL: &str = include_str!("../../../docs/v0.6/template/shaders/pop-burst.glsl");
+
 /// Returns an embedded built-in shader snippet by filename (with or without `.glsl`).
 pub fn get_builtin(name: &str) -> Option<&'static str> {
     let key = normalize_shader_filename(name)?;
@@ -137,6 +141,8 @@ pub fn get_builtin(name: &str) -> Option<&'static str> {
         "pixel-dissolve.glsl" => Some(PIXEL_DISSOLVE_GLSL),
         "crt-collapse.glsl" => Some(CRT_COLLAPSE_GLSL),
         "soft-wipe.glsl" => Some(SOFT_WIPE_GLSL),
+        "silk-bloom.glsl" => Some(SILK_BLOOM_GLSL),
+        "pop-burst.glsl" => Some(POP_BURST_GLSL),
         _ => None,
     }
 }
@@ -156,8 +162,8 @@ pub fn normalize_shader_filename(raw: &str) -> Option<String> {
 
 /// Resolves a shader source in order:
 /// 1. Active preset's `shaders/<name>` (if a custom preset is active)
-/// 2. `$XDG_CONFIG_HOME/ashell/shaders/<name>`
-/// 3. `~/.config/ashell/shaders/<name>`
+/// 2. `$XDG_CONFIG_HOME/shellie/shaders/<name>`
+/// 3. `~/.config/shellie/shaders/<name>`
 /// 4. `./shaders/<name>`
 /// 5. Embedded built-in (`builtins.rs`)
 pub fn resolve_shader_source(name: &str) -> Result<(String, String), String> {
@@ -195,10 +201,10 @@ pub fn resolve_shader_source_from(
 
     let mut candidates = Vec::with_capacity(3);
     if let Some(dir) = xdg_config {
-        candidates.push(dir.join("ashell/shaders").join(&filename));
+        candidates.push(dir.join("shellie/shaders").join(&filename));
     }
     if let Some(dir) = home {
-        candidates.push(dir.join(".config/ashell/shaders").join(&filename));
+        candidates.push(dir.join(".config/shellie/shaders").join(&filename));
     }
     if let Some(dir) = cwd {
         candidates.push(dir.join("shaders").join(&filename));
@@ -217,7 +223,7 @@ pub fn resolve_shader_source_from(
     }
 
     Err(format!(
-        "shader '{filename}' tidak ditemukan di ~/.config/ashell/shaders/, ./shaders/, maupun bawaan"
+        "shader '{filename}' tidak ditemukan di ~/.config/shellie/shaders/, ./shaders/, maupun bawaan"
     ))
 }
 
@@ -226,10 +232,10 @@ pub fn resolve_shader_source_from(
 pub fn watch_shader_dirs(on_change: impl Fn() + 'static) -> Vec<gio::FileMonitor> {
     let mut dirs = Vec::new();
     if let Some(xdg) = env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
-        dirs.push(PathBuf::from(xdg).join("ashell/shaders"));
+        dirs.push(PathBuf::from(xdg).join("shellie/shaders"));
     }
     if let Some(home) = env::var_os("HOME").filter(|v| !v.is_empty()) {
-        let p = PathBuf::from(home).join(".config/ashell/shaders");
+        let p = PathBuf::from(home).join(".config/shellie/shaders");
         if !dirs.contains(&p) {
             dirs.push(p);
         }
@@ -270,7 +276,7 @@ pub fn watch_shader_dirs(on_change: impl Fn() + 'static) -> Vec<gio::FileMonitor
                         | FileMonitorEvent::Renamed
                 )
             {
-                eprintln!("ashell: shader hot-reload terdeteksi di {dir_label}");
+                eprintln!("shellie: shader hot-reload terdeteksi di {dir_label}");
                 cb_clone();
             }
         });
@@ -291,6 +297,8 @@ mod tests {
         assert!(get_builtin("pixel-dissolve.glsl").is_some());
         assert!(get_builtin("crt-collapse.glsl").is_some());
         assert!(get_builtin("soft-wipe.glsl").is_some());
+        assert!(get_builtin("silk-bloom.glsl").is_some());
+        assert!(get_builtin("pop-burst.glsl").is_some());
         assert!(get_builtin("../etc/passwd").is_none());
         assert!(get_builtin("nonexistent.glsl").is_none());
     }
@@ -301,7 +309,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = std::env::temp_dir().join(format!("ashell_shader_test_{nanos}"));
+        let root = std::env::temp_dir().join(format!("shellie_shader_test_{nanos}"));
         let xdg = root.join("xdg");
         let home = root.join("home");
         let cwd = root.join("cwd");
@@ -321,7 +329,7 @@ mod tests {
         assert_eq!(src, "// cwd");
 
         // Home overrides CWD
-        let home_file = home.join(".config/ashell/shaders/genie-up.glsl");
+        let home_file = home.join(".config/shellie/shaders/genie-up.glsl");
         fs::create_dir_all(home_file.parent().unwrap()).unwrap();
         fs::write(&home_file, "// home").unwrap();
         let (src, _) =
@@ -330,7 +338,7 @@ mod tests {
         assert_eq!(src, "// home");
 
         // XDG overrides Home
-        let xdg_file = xdg.join("ashell/shaders/genie-up.glsl");
+        let xdg_file = xdg.join("shellie/shaders/genie-up.glsl");
         fs::create_dir_all(xdg_file.parent().unwrap()).unwrap();
         fs::write(&xdg_file, "// xdg").unwrap();
         let (src, _) =

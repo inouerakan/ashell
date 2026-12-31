@@ -188,9 +188,21 @@ struct AnimBoxState {
     cached_snapshot: Option<CachedSnapshot>,
     fixed_width: Option<i32>,
     last_frame_time_us: Option<i64>,
+    slow_frame_streak: u8,
     tick_id: Option<gtk4::TickCallbackId>,
     on_opened: Option<Rc<dyn Fn()>>,
     on_closed: Option<Rc<dyn Fn()>>,
+}
+
+impl AnimBoxState {
+    fn stop_tick(&mut self) {
+        if let Some(id) = self.tick_id.take() {
+            id.remove();
+            shader::record_tick_stopped();
+        }
+        self.last_frame_time_us = None;
+        self.slow_frame_streak = 0;
+    }
 }
 
 impl Default for AnimBoxState {
@@ -208,6 +220,7 @@ impl Default for AnimBoxState {
             cached_snapshot: None,
             fixed_width: None,
             last_frame_time_us: None,
+            slow_frame_streak: 0,
             tick_id: None,
             on_opened: None,
             on_closed: None,
@@ -226,7 +239,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for AnimBox {
-        const NAME: &'static str = "AshellAnimBox";
+        const NAME: &'static str = "ShellieAnimBox";
         type Type = super::AnimBox;
         type ParentType = gtk4::Widget;
 
@@ -238,9 +251,7 @@ mod imp {
     impl ObjectImpl for AnimBox {
         fn dispose(&self) {
             let active_shader = if let Ok(mut state) = self.state.try_borrow_mut() {
-                if let Some(id) = state.tick_id.take() {
-                    id.remove();
-                }
+                state.stop_tick();
                 state.cached_snapshot = None;
                 match std::mem::take(&mut state.shader_mode) {
                     ShaderMode::Active { view, .. } => Some(view),
@@ -584,11 +595,8 @@ impl AnimBox {
     pub fn snap_closed(&self) {
         self.teardown_shader();
         if let Ok(mut state) = self.imp().state.try_borrow_mut() {
-            if let Some(id) = state.tick_id.take() {
-                id.remove();
-            }
+            state.stop_tick();
             state.cached_snapshot = None;
-            state.last_frame_time_us = None;
             state.driver.snap_to(0.0);
             state.phase = AnimPhase::Closed;
             state.active_spec = state.panel_anim.open.clone();
@@ -603,7 +611,7 @@ impl AnimBox {
             v.teardown();
         }
 
-            let (instant, needs_tick, immediate_opened_cb) = {
+        let (instant, needs_tick, immediate_opened_cb) = {
             let Ok(mut state) = self.imp().state.try_borrow_mut() else {
                 return;
             };
@@ -612,20 +620,34 @@ impl AnimBox {
             state.shader_mode = ShaderMode::Inactive;
 
             if spec.instant {
-                if let Some(id) = state.tick_id.take() {
-                    id.remove();
-                }
-                state.last_frame_time_us = None;
+                state.stop_tick();
                 state.driver.snap_to(1.0);
                 state.phase = AnimPhase::Open;
                 (true, false, state.on_opened.clone())
             } else {
                 state.phase = AnimPhase::Opening;
                 let shader_req = spec.shader.clone().and_then(|name| {
+                    if shader::should_downgrade_shader_for_power_saver() {
+                        shader::record_shader_fallback();
+                        state.active_spec.shader = None;
+                        state.active_spec.motion = AnimMotion::Spring(SpringParams::bento());
+                        return None;
+                    }
+                    if !shader::can_acquire_gl_area() {
+                        eprintln!(
+                            "shellie: batas {} GLArea aktif tercapai; fallback ke spring-drop",
+                            shader::MAX_CONCURRENT_GL_AREAS
+                        );
+                        shader::record_shader_fallback();
+                        state.active_spec.shader = None;
+                        state.active_spec.motion = AnimMotion::Spring(SpringParams::bento());
+                        return None;
+                    }
                     match shader::resolve_shader_source(&name) {
                         Ok((src, label)) => Some((src, label)),
                         Err(err) => {
-                            eprintln!("ashell: {err}; fallback ke spring-drop");
+                            eprintln!("shellie: {err}; fallback ke spring-drop");
+                            shader::record_shader_fallback();
                             state.active_spec.shader = None;
                             state.active_spec.motion = AnimMotion::Spring(SpringParams::bento());
                             None
@@ -684,20 +706,34 @@ impl AnimBox {
             state.shader_mode = ShaderMode::Inactive;
 
             if spec.instant || !mapped {
-                if let Some(id) = state.tick_id.take() {
-                    id.remove();
-                }
-                state.last_frame_time_us = None;
+                state.stop_tick();
                 state.driver.snap_to(0.0);
                 state.phase = AnimPhase::Closed;
                 (state.on_closed.clone(), false, false)
             } else {
                 state.phase = AnimPhase::Closing;
                 let shader_req = spec.shader.clone().and_then(|name| {
+                    if shader::should_downgrade_shader_for_power_saver() {
+                        shader::record_shader_fallback();
+                        state.active_spec.shader = None;
+                        state.active_spec.motion = AnimMotion::Spring(SpringParams::snappy());
+                        return None;
+                    }
+                    if !shader::can_acquire_gl_area() {
+                        eprintln!(
+                            "shellie: batas {} GLArea aktif tercapai; fallback ke spring-drop",
+                            shader::MAX_CONCURRENT_GL_AREAS
+                        );
+                        shader::record_shader_fallback();
+                        state.active_spec.shader = None;
+                        state.active_spec.motion = AnimMotion::Spring(SpringParams::snappy());
+                        return None;
+                    }
                     match shader::resolve_shader_source(&name) {
                         Ok((src, label)) => Some((src, label)),
                         Err(err) => {
-                            eprintln!("ashell: {err}; fallback ke spring-drop");
+                            eprintln!("shellie: {err}; fallback ke spring-drop");
+                            shader::record_shader_fallback();
                             state.active_spec.shader = None;
                             state.active_spec.motion = AnimMotion::Spring(SpringParams::snappy());
                             None
@@ -708,10 +744,7 @@ impl AnimBox {
                 let motion = state.active_spec.motion;
                 state.driver.retarget(0.0, motion);
                 if state.driver.is_settled() {
-                    if let Some(id) = state.tick_id.take() {
-                        id.remove();
-                    }
-                    state.last_frame_time_us = None;
+                    state.stop_tick();
                     state.phase = AnimPhase::Closed;
                     (state.on_closed.clone(), false, false)
                 } else {
@@ -760,8 +793,10 @@ impl AnimBox {
 
     /// Gracefully aborts a failing shader transition and continues smoothly via `spring-drop`.
     fn fallback_from_shader(&self) {
+        shader::record_shader_fallback();
         self.teardown_shader();
         if let Ok(mut state) = self.imp().state.try_borrow_mut() {
+            state.slow_frame_streak = 0;
             state.active_spec.shader = None;
             let (target, params) = match state.phase {
                 AnimPhase::Opening | AnimPhase::Open => (1.0, SpringParams::bento()),
@@ -806,7 +841,7 @@ impl AnimBox {
                 *wait_frames = wait_frames.saturating_add(1);
                 if *wait_frames > 5 {
                     eprintln!(
-                        "ashell: widget belum teralokasi untuk shader '{label}'; fallback ke spring-drop"
+                        "shellie: widget belum teralokasi untuk shader '{label}'; fallback ke spring-drop"
                     );
                     state.shader_mode = ShaderMode::Inactive;
                     state.active_spec.shader = None;
@@ -832,7 +867,7 @@ impl AnimBox {
         };
 
         let Some(captured) = shader::capture_widget_rgba(&child) else {
-            eprintln!("ashell: gagal capture offscreen snapshot '{label}'; fallback ke spring-drop");
+            eprintln!("shellie: gagal capture offscreen snapshot '{label}'; fallback ke spring-drop");
             self.fallback_from_shader();
             return;
         };
@@ -857,8 +892,7 @@ impl AnimBox {
             });
         });
 
-        // Align the transient GLArea pixel-for-pixel with `child`'s border box inside AnimBox
-        // so CSS margins on `.dropdown-card` never cause a layout jump at shader start/end.
+        // Align the transient GLArea pixel-for-pixel with `child`'s border box inside AnimBox.
         if let Some(bounds) = child.compute_bounds(self) {
             let aw = self.width() as f32;
             let ah = self.height() as f32;
@@ -904,7 +938,7 @@ impl AnimBox {
             }
 
             let now_us = frame_clock.frame_time();
-            let (settled, settled_cb, shader_update, finished_shader) = {
+            let (settled, settled_cb, shader_update, finished_shader, need_slow_fallback) = {
                 let Ok(mut state) = widget.imp().state.try_borrow_mut() else {
                     return glib::ControlFlow::Continue;
                 };
@@ -925,6 +959,19 @@ impl AnimBox {
                 let driver_val = state.driver.step(scaled_dt);
                 let origin = (state.active_spec.origin_x, state.active_spec.origin_y);
 
+                let mut slow_fallback = false;
+                let prev_streak = state.slow_frame_streak;
+                let next_streak = if matches!(state.shader_mode, ShaderMode::Active { .. }) {
+                    if raw_dt > shader::SLOW_FRAME_THRESHOLD_SECS {
+                        prev_streak.saturating_add(1)
+                    } else {
+                        0
+                    }
+                } else {
+                    0
+                };
+                state.slow_frame_streak = next_streak;
+
                 let shader_upd = if let ShaderMode::Active {
                     ref view,
                     direction,
@@ -932,22 +979,35 @@ impl AnimBox {
                     ref mut elapsed_secs,
                 } = state.shader_mode
                 {
-                    *elapsed_secs += scaled_dt as f32;
-                    let u = ShaderUniforms {
-                        progress: shader_progress(driver_val, direction),
-                        size: logical_size,
-                        time: *elapsed_secs,
-                        direction,
-                        origin,
-                    };
-                    Some((view.clone(), u))
+                    if next_streak >= shader::SLOW_FRAME_FALLBACK_STREAK {
+                        slow_fallback = true;
+                        None
+                    } else {
+                        *elapsed_secs += scaled_dt as f32;
+                        let u = ShaderUniforms {
+                            progress: shader_progress(driver_val, direction),
+                            size: logical_size,
+                            time: *elapsed_secs,
+                            direction,
+                            origin,
+                        };
+                        Some((view.clone(), u))
+                    }
                 } else {
                     None
                 };
 
-                if state.driver.is_settled() {
+                if slow_fallback {
+                    eprintln!(
+                        "shellie: shader melebihi budget 28ms selama {} frame beruntun; fallback ke spring-drop",
+                        shader::SLOW_FRAME_FALLBACK_STREAK
+                    );
+                    (false, None, None, None, true)
+                } else if state.driver.is_settled() {
                     state.tick_id = None;
                     state.last_frame_time_us = None;
+                    state.slow_frame_streak = 0;
+                    shader::record_tick_stopped();
                     // Immediately free transient GPU snapshot texture once animation lands (0 idle VRAM).
                     state.cached_snapshot = None;
                     let old_shader = match std::mem::take(&mut state.shader_mode) {
@@ -965,12 +1025,15 @@ impl AnimBox {
                         }
                         _ => None,
                     };
-                    (true, cb, None, old_shader)
+                    (true, cb, None, old_shader, false)
                 } else {
-                    (false, None, shader_upd, None)
+                    (false, None, shader_upd, None, false)
                 }
             };
 
+            if need_slow_fallback {
+                widget.fallback_from_shader();
+            }
             if let Some((view, uniforms)) = shader_update {
                 view.update_uniforms(uniforms);
             }
@@ -1006,6 +1069,7 @@ impl AnimBox {
 
         if let Ok(mut state) = self.imp().state.try_borrow_mut() {
             state.tick_id = Some(tick_id);
+            shader::record_tick_started();
         }
     }
 }

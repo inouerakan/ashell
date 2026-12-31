@@ -163,6 +163,7 @@ impl BrightnessController {
         }
     }
 
+    #[allow(dead_code)]
     pub fn state(&self) -> BrightnessState {
         self.inner.borrow().state.clone()
     }

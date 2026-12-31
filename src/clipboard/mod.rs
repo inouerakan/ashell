@@ -42,7 +42,7 @@ impl ClipboardHandle {
             .name("clipboard-worker".into())
             .spawn(move || run_worker(cmd_rx, worker_tx, initial_max_entries))
         {
-            eprintln!("ashell: gagal spawn clipboard-worker: {err}");
+            eprintln!("shellie: gagal spawn clipboard-worker: {err}");
         }
 
         let mon_cmd_tx = self.cmd_tx.clone();
@@ -52,7 +52,7 @@ impl ClipboardHandle {
             .name("clipboard-monitor".into())
             .spawn(move || run_monitor(mon_cmd_tx, mon_stop, mon_child))
         {
-            eprintln!("ashell: gagal spawn clipboard-monitor: {err}");
+            eprintln!("shellie: gagal spawn clipboard-monitor: {err}");
         }
     }
 
@@ -112,7 +112,7 @@ fn run_monitor(
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(err) => {
-                eprintln!("ashell: gagal menjalankan wl-paste --watch: {err}");
+                eprintln!("shellie: gagal menjalankan wl-paste --watch: {err}");
                 if stopping.load(Ordering::SeqCst) || cmd_tx.is_closed() {
                     return;
                 }
@@ -188,7 +188,7 @@ fn run_worker(
                         store::remove_image_if_unused(&img, &history);
                     }
                     if let Err(err) = store::save_history(&history) {
-                        eprintln!("ashell: gagal menyimpan clipboard history: {err}");
+                        eprintln!("shellie: gagal menyimpan clipboard history: {err}");
                     }
                     if ev_tx
                         .send_blocking(ClipboardEvent::HistoryUpdated(history.clone()))
@@ -209,7 +209,7 @@ fn run_worker(
                         store::remove_image_if_unused(&img, &history);
                     }
                     if let Err(err) = store::save_history(&history) {
-                        eprintln!("ashell: gagal menyimpan clipboard history: {err}");
+                        eprintln!("shellie: gagal menyimpan clipboard history: {err}");
                     }
                     if ev_tx
                         .send_blocking(ClipboardEvent::HistoryUpdated(history.clone()))
@@ -254,7 +254,7 @@ fn run_worker(
                         store::remove_image_if_unused(&img, &history);
                     }
                     if let Err(err) = store::save_history(&history) {
-                        eprintln!("ashell: gagal menyimpan clipboard history: {err}");
+                        eprintln!("shellie: gagal menyimpan clipboard history: {err}");
                     }
                     if ev_tx
                         .send_blocking(ClipboardEvent::HistoryUpdated(history.clone()))
@@ -276,7 +276,7 @@ fn run_worker(
                     let _ = std::fs::remove_file(img);
                 }
                 if let Err(err) = store::save_history(&history) {
-                    eprintln!("ashell: gagal menyimpan clipboard history: {err}");
+                    eprintln!("shellie: gagal menyimpan clipboard history: {err}");
                 }
                 if ev_tx
                     .send_blocking(ClipboardEvent::HistoryUpdated(Vec::new()))

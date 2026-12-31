@@ -1,0 +1,56 @@
+<!-- shellie-template: v0.6 -->
+<window xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:noNamespaceSchemaLocation="../shellie.xsd"
+        xmlns:class="urn:shellie:class"
+        xmlns:on="urn:shellie:on"
+        name="shellie-launcher"
+        output="focused"
+        layer="overlay"
+        anchor="top"
+        margin-top="200"
+        exclusive="false"
+        keyboard="exclusive"
+        overlay-group="true"
+        lazy-mount="true"
+        visible="overlay.active == 'launcher'"
+        anim-in="shader('silk-bloom.glsl', duration: 360ms, origin: 'top center')"
+        anim-out="shader('pop-burst.glsl', duration: 400ms)">
+  <bind key="Escape" action="overlay.close()" />
+  <bind key="Up" action="launcher.move_selection(-1)" />
+  <bind key="Down" action="launcher.move_selection(1)" />
+  <bind key="Return" action="launcher.launch_selected()" />
+
+  <box orientation="vertical" class="panel-surface" spacing="12" width="520">
+    <entry class="search-input launcher-search"
+           autofocus="true"
+           placeholder="Cari aplikasi..."
+           text="{{ launcher.query }}"
+           on:change="launcher.set_query($value)"
+           on:submit="launcher.launch_selected()"
+           on:escape="overlay.close()" />
+
+    <if test="launcher.results | len == 0">
+      <label class="empty-state" text="Tidak ada aplikasi cocok" halign="center" />
+    </if>
+
+    <if test="launcher.results | len > 0">
+      <scroll max-height="420">
+        <list each="app in launcher.results" key="app.id" item-height="54">
+          <button class="row-item launcher-row"
+                  class:selected="app.index == launcher.selected_index"
+                  on:click="launcher.launch(app.id)">
+            <box spacing="10" valign="center">
+              <box class="icon-badge" halign="center" valign="center" hexpand="false" vexpand="false">
+                <icon name="{{ app.icon_name | default('application-x-executable-symbolic') }}" size="28" hexpand="true" vexpand="true" halign="center" valign="center" />
+              </box>
+              <box orientation="vertical" spacing="1" hexpand="true">
+                <label text="{{ app.name }}" class="row-title" halign="start" ellipsize="end" />
+                <label if="app.description != ''" text="{{ app.description | truncate(56) }}" class="bento-sub" halign="start" ellipsize="end" />
+              </box>
+            </box>
+          </button>
+        </list>
+      </scroll>
+    </if>
+  </box>
+</window>
