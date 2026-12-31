@@ -835,7 +835,9 @@ fn compile_window_instance(
             });
         }
     } else {
-        window.set_exclusive_zone(0);
+        // Full-screen click-outside overlay backdrops use `-1` so the surface spans `y = 0`
+        // (including behind the bar's exclusive zone) and `follow-bar` doesn't double-count `bar.size`.
+        window.set_exclusive_zone(if use_backdrop { -1 } else { 0 });
     }
 
     // Attach `<bind key="..." action="...">` via `gtk4::EventControllerKey`.
