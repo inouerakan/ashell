@@ -20,6 +20,16 @@ button {
   min-height: 0;
 }
 
+button:focus,
+button:focus-visible,
+button:focus-within,
+*:focus,
+*:focus-visible {
+  outline-style: none;
+  outline-width: 0px;
+  outline-color: transparent;
+}
+
 /* ---------- Root State Hooks ---------- */
 window.power-saver .panel-surface,
 window.power-saver .bento-card,
