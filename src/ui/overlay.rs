@@ -1,8 +1,10 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-/// Identifier for top-slide overlay dropdowns managed by [`OverlayCoordinator`].
+/// Identifier for built-in top-slide overlay dropdowns managed by [`OverlayCoordinator`].
+/// Custom user overlays discovered from `<window visible="overlay.active == '<name>'">`
+/// are also supported dynamically via [`OverlayCoordinator::toggle_name`] and related APIs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OverlayId {
     Wallpaper,
@@ -47,20 +49,42 @@ impl OverlayId {
     }
 }
 
+/// Validates and normalizes an overlay identifier (`[a-z0-9_-]+`, case-insensitive).
+/// Maps the legacy alias `control_center` to `control-center`.
+pub fn normalize_overlay_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+    {
+        return None;
+    }
+    if lower == "control_center" {
+        Some("control-center".to_owned())
+    } else {
+        Some(lower)
+    }
+}
+
 type OpenFn = Rc<dyn Fn(i32)>;
 type CloseFn = Rc<dyn Fn()>;
-type ChangeFn = Rc<dyn Fn(Option<OverlayId>)>;
+type ChangeFn = Rc<dyn Fn(Option<&str>)>;
 
 struct OverlayEntry {
     open: OpenFn,
     close: CloseFn,
+    is_custom: bool,
 }
 
 #[derive(Default)]
 struct CoordinatorInner {
-    active: Option<OverlayId>,
-    overlays: HashMap<OverlayId, OverlayEntry>,
-    disabled: std::collections::HashSet<OverlayId>,
+    active: Option<String>,
+    overlays: HashMap<String, OverlayEntry>,
+    disabled: HashSet<String>,
     listeners: Vec<ChangeFn>,
 }
 
@@ -83,57 +107,139 @@ impl OverlayCoordinator {
         close: impl Fn() + 'static,
     ) {
         self.inner.borrow_mut().overlays.insert(
-            id,
+            id.as_str().to_owned(),
             OverlayEntry {
                 open: Rc::new(open),
                 close: Rc::new(close),
+                is_custom: false,
             },
         );
     }
 
-    pub fn toggle(&self, id: OverlayId, bar_height: i32) {
-        let is_active = self.inner.borrow().active == Some(id);
-        if is_active {
-            self.close(id);
-        } else {
-            self.open(id, bar_height);
+    /// Syncs dynamically discovered overlay names from loaded XML windows, preserving all built-ins
+    /// and removing stale custom overlays (closing the active one cleanly if it was removed).
+    pub fn sync_custom_overlays(&self, names: &[String]) {
+        let wanted: HashSet<String> = names
+            .iter()
+            .filter_map(|n| normalize_overlay_name(n))
+            .collect();
+
+        let (removed_active, listeners) = {
+            let mut inner = self.inner.borrow_mut();
+            for name in &wanted {
+                inner
+                    .overlays
+                    .entry(name.clone())
+                    .or_insert_with(|| OverlayEntry {
+                        open: Rc::new(|_| {}),
+                        close: Rc::new(|| {}),
+                        is_custom: true,
+                    });
+            }
+            inner
+                .overlays
+                .retain(|k, entry| !entry.is_custom || wanted.contains(k));
+            let active_removed = inner
+                .active
+                .as_ref()
+                .is_some_and(|act| !inner.overlays.contains_key(act));
+            if active_removed {
+                inner.active = None;
+                (true, inner.listeners.clone())
+            } else {
+                (false, Vec::new())
+            }
+        };
+
+        if removed_active {
+            for cb in listeners {
+                cb(None);
+            }
         }
+    }
+
+    pub fn known_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.inner.borrow().overlays.keys().cloned().collect();
+        names.sort_unstable();
+        names
+    }
+
+    #[cfg(test)]
+    pub fn toggle(&self, id: OverlayId, bar_height: i32) {
+        self.toggle_name(id.as_str(), bar_height);
+    }
+
+    /// Toggles a registered built-in or custom overlay by name. Returns `false` if unregistered.
+    pub fn toggle_name(&self, name: &str, bar_height: i32) -> bool {
+        let Some(norm) = normalize_overlay_name(name) else {
+            return false;
+        };
+        let (exists, is_active) = {
+            let inner = self.inner.borrow();
+            (
+                inner.overlays.contains_key(&norm),
+                inner.active.as_deref() == Some(norm.as_str()),
+            )
+        };
+        if !exists {
+            return false;
+        }
+        if is_active {
+            self.close_name(&norm);
+        } else {
+            self.open_name(&norm, bar_height);
+        }
+        true
     }
 
     #[allow(dead_code)]
     pub fn set_disabled(&self, id: OverlayId, disabled: bool) {
+        let key = id.as_str().to_owned();
         let close_if_active = {
             let mut inner = self.inner.borrow_mut();
             if disabled {
-                inner.disabled.insert(id);
-                inner.active == Some(id)
+                inner.disabled.insert(key.clone());
+                inner.active.as_deref() == Some(key.as_str())
             } else {
-                inner.disabled.remove(&id);
+                inner.disabled.remove(&key);
                 false
             }
         };
         if close_if_active {
-            self.close(id);
+            self.close_name(&key);
         }
     }
 
+    #[allow(dead_code)]
     pub fn open(&self, id: OverlayId, bar_height: i32) {
-        let (to_close, to_open, next_active, listeners) = {
+        self.open_name(id.as_str(), bar_height);
+    }
+
+    /// Opens a registered built-in or custom overlay by name. Returns `false` if unregistered.
+    pub fn open_name(&self, name: &str, bar_height: i32) -> bool {
+        let Some(norm) = normalize_overlay_name(name) else {
+            return false;
+        };
+        let (exists, to_close, to_open, next_active, listeners) = {
             let mut inner = self.inner.borrow_mut();
-            if inner.active == Some(id) || inner.disabled.contains(&id) {
-                return;
+            if !inner.overlays.contains_key(&norm) {
+                return false;
+            }
+            if inner.active.as_deref() == Some(norm.as_str()) || inner.disabled.contains(&norm) {
+                return true;
             }
             let prev = inner
                 .active
-                .and_then(|prev_id| inner.overlays.get(&prev_id).map(|e| Rc::clone(&e.close)));
-            let next = inner.overlays.get(&id).map(|e| Rc::clone(&e.open));
-            let next_active = next.as_ref().map(|_| id);
-            inner.active = next_active;
-            (prev, next, next_active, inner.listeners.clone())
+                .as_ref()
+                .and_then(|prev_id| inner.overlays.get(prev_id).map(|e| Rc::clone(&e.close)));
+            let next = inner.overlays.get(&norm).map(|e| Rc::clone(&e.open));
+            let next_active = next.as_ref().map(|_| norm.clone());
+            inner.active = next_active.clone();
+            (true, prev, next, next_active, inner.listeners.clone())
         };
 
         for cb in listeners {
-            cb(next_active);
+            cb(next_active.as_deref());
         }
         if let Some(close_fn) = to_close {
             close_fn();
@@ -141,17 +247,26 @@ impl OverlayCoordinator {
         if let Some(open_fn) = to_open {
             open_fn(bar_height);
         }
+        exists
     }
 
+    #[allow(dead_code)]
     pub fn close(&self, id: OverlayId) {
+        self.close_name(id.as_str());
+    }
+
+    pub fn close_name(&self, name: &str) {
+        let Some(norm) = normalize_overlay_name(name) else {
+            return;
+        };
         let (to_close, listeners) = {
             let mut inner = self.inner.borrow_mut();
-            if inner.active != Some(id) {
+            if inner.active.as_deref() != Some(norm.as_str()) {
                 return;
             }
             inner.active = None;
             (
-                inner.overlays.get(&id).map(|e| Rc::clone(&e.close)),
+                inner.overlays.get(&norm).map(|e| Rc::clone(&e.close)),
                 inner.listeners.clone(),
             )
         };
@@ -166,14 +281,14 @@ impl OverlayCoordinator {
 
     /// Closes whichever overlay is currently open, if any.
     pub fn close_active(&self) {
-        let active = self.inner.borrow().active;
-        if let Some(id) = active {
-            self.close(id);
+        let active = self.inner.borrow().active.clone();
+        if let Some(name) = active {
+            self.close_name(&name);
         }
     }
 
     /// Subscribes to active-overlay changes (e.g. to publish `overlay.active` to `StateBus`).
-    pub fn add_change_listener(&self, cb: impl Fn(Option<OverlayId>) + 'static) {
+    pub fn add_change_listener(&self, cb: impl Fn(Option<&str>) + 'static) {
         self.inner.borrow_mut().listeners.push(Rc::new(cb));
     }
 
@@ -181,9 +296,17 @@ impl OverlayCoordinator {
     /// (for example via Escape, close button, or clicking the backdrop).
     #[allow(dead_code)]
     pub fn notify_closed(&self, id: OverlayId) {
+        self.notify_closed_name(id.as_str());
+    }
+
+    #[allow(dead_code)]
+    pub fn notify_closed_name(&self, name: &str) {
+        let Some(norm) = normalize_overlay_name(name) else {
+            return;
+        };
         let listeners = {
             let mut inner = self.inner.borrow_mut();
-            if inner.active == Some(id) {
+            if inner.active.as_deref() == Some(norm.as_str()) {
                 inner.active = None;
                 inner.listeners.clone()
             } else {
@@ -196,8 +319,17 @@ impl OverlayCoordinator {
     }
 
     #[cfg(test)]
+    pub fn active_name(&self) -> Option<String> {
+        self.inner.borrow().active.clone()
+    }
+
+    #[cfg(test)]
     pub fn active(&self) -> Option<OverlayId> {
-        self.inner.borrow().active
+        self.inner
+            .borrow()
+            .active
+            .as_deref()
+            .and_then(OverlayId::from_name)
     }
 }
 
@@ -276,5 +408,46 @@ mod tests {
             *events.borrow(),
             vec!["wp:open", "wp:close", "wifi:open", "wifi:close"]
         );
+    }
+
+    #[test]
+    fn supports_custom_overlay_names_and_rejects_invalid_identifiers() {
+        let coord = OverlayCoordinator::new();
+        let wifi_closed = Rc::new(Cell::new(false));
+        let wc = Rc::clone(&wifi_closed);
+        coord.register(
+            OverlayId::Wifi,
+            |_| {},
+            move || wc.set(true),
+        );
+
+        let seen: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+        let seen_cb = Rc::clone(&seen);
+        coord.add_change_listener(move |active| {
+            seen_cb.borrow_mut().push(active.unwrap_or("").to_owned());
+        });
+
+        assert_eq!(normalize_overlay_name(""), None);
+        assert_eq!(normalize_overlay_name("   "), None);
+        assert_eq!(normalize_overlay_name("bad name!"), None);
+        assert_eq!(normalize_overlay_name("a/b"), None);
+        assert_eq!(normalize_overlay_name("control_center"), Some("control-center".to_owned()));
+        assert_eq!(normalize_overlay_name("SysMon_1"), Some("sysmon_1".to_owned()));
+
+        assert!(!coord.toggle_name("sysmon", 38));
+        assert!(!coord.open_name("", 38));
+
+        coord.sync_custom_overlays(&["sysmon".to_owned(), "bad name!".to_owned()]);
+        assert!(coord.open_name("wifi", 38));
+        assert!(coord.toggle_name("sysmon", 38));
+        assert!(wifi_closed.get());
+        assert_eq!(coord.active_name().as_deref(), Some("sysmon"));
+
+        // Removing a custom overlay while active closes it and preserves built-ins.
+        coord.sync_custom_overlays(&[]);
+        assert_eq!(coord.active_name(), None);
+        assert!(!coord.toggle_name("sysmon", 38));
+        assert!(coord.toggle_name("wifi", 38));
+        assert_eq!(seen.borrow().as_slice(), &["wifi", "sysmon", "", "wifi"]);
     }
 }

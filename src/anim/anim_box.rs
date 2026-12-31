@@ -187,6 +187,7 @@ struct AnimBoxState {
     cache_on_close: bool,
     cached_snapshot: Option<CachedSnapshot>,
     fixed_width: Option<i32>,
+    max_width: Option<i32>,
     last_frame_time_us: Option<i64>,
     slow_frame_streak: u8,
     tick_id: Option<gtk4::TickCallbackId>,
@@ -219,6 +220,7 @@ impl Default for AnimBoxState {
             cache_on_close: true,
             cached_snapshot: None,
             fixed_width: None,
+            max_width: None,
             last_frame_time_us: None,
             slow_frame_streak: 0,
             tick_id: None,
@@ -271,25 +273,39 @@ mod imp {
 
     impl WidgetImpl for AnimBox {
         fn measure(&self, orientation: gtk4::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
-            let fixed_w = self.state.try_borrow().ok().and_then(|s| s.fixed_width);
+            let (fixed_w, max_w) = self
+                .state
+                .try_borrow()
+                .map(|s| (s.fixed_width, s.max_width))
+                .unwrap_or((None, None));
             if orientation == gtk4::Orientation::Horizontal
                 && let Some(w) = fixed_w
             {
                 return (w, w, -1, -1);
             }
-            let effective_for_size = if orientation == gtk4::Orientation::Vertical
-                && let Some(w) = fixed_w
-            {
-                w
+            let effective_for_size = if orientation == gtk4::Orientation::Vertical {
+                if let Some(w) = fixed_w {
+                    w
+                } else if let Some(mw) = max_w {
+                    if for_size > 0 { for_size.min(mw) } else { mw }
+                } else {
+                    for_size
+                }
             } else {
                 for_size
             };
-            if let Some(child) = self.child.borrow().as_ref()
+            let (min, nat, min_b, nat_b) = if let Some(child) = self.child.borrow().as_ref()
                 && child.should_layout()
             {
                 child.measure(orientation, effective_for_size)
             } else {
                 (0, 0, -1, -1)
+            };
+            if orientation == gtk4::Orientation::Horizontal {
+                let (c_min, c_nat) = clamp_horizontal_measure(min, nat, fixed_w, max_w);
+                (c_min, c_nat, min_b, nat_b)
+            } else {
+                (min, nat, min_b, nat_b)
             }
         }
 
@@ -544,6 +560,32 @@ impl AnimBox {
                 self.queue_resize();
             }
         }
+    }
+
+    /// Caps the container's maximum horizontal minimum AND natural width so dynamic labels
+    /// without `ellipsize="end"` cannot expand the panel past `width`.
+    pub fn set_max_width(&self, width: Option<i32>) {
+        if let Ok(mut state) = self.imp().state.try_borrow_mut() {
+            let next = width.filter(|&w| w > 0);
+            if state.max_width != next {
+                state.max_width = next;
+                drop(state);
+                self.queue_resize();
+            }
+        }
+    }
+
+    /// Immediately sets progress to `1.0` (fully open, zero-overhead identity snapshot path).
+    pub fn snap_open(&self) {
+        self.teardown_shader();
+        if let Ok(mut state) = self.imp().state.try_borrow_mut() {
+            state.stop_tick();
+            state.cached_snapshot = None;
+            state.driver.snap_to(1.0);
+            state.phase = AnimPhase::Open;
+            state.active_spec = state.panel_anim.open.clone();
+        }
+        self.queue_draw();
     }
 
     pub fn set_panel_anim(&self, anim: ResolvedPanelAnim) {
@@ -832,6 +874,8 @@ impl AnimBox {
                 return;
             };
 
+            const MAX_CAPTURE_WAIT_FRAMES: u8 = 8;
+
             // For opening transitions, wait 2 frame clock cycles so GTK finishes its fresh
             // layout pass for newly mounted panel children (including dynamic media/power cards).
             if direction >= 0 && *wait_frames < 2 {
@@ -839,12 +883,19 @@ impl AnimBox {
                 return;
             }
 
-            if child.width() <= 0 || child.height() <= 0 {
+            let has_bounds = child
+                .compute_bounds(self.upcast_ref::<gtk4::Widget>())
+                .is_some_and(|b| b.width() > 0.0 && b.height() > 0.0)
+                || (child.width() > 0 && child.height() > 0);
+            if !has_bounds {
                 *wait_frames = wait_frames.saturating_add(1);
-                if *wait_frames > 5 {
+                if *wait_frames > MAX_CAPTURE_WAIT_FRAMES {
                     eprintln!(
                         "shellie: widget belum teralokasi untuk shader '{label}'; fallback ke spring-drop"
                     );
+                    shader::record_shader_fallback_reason(format!(
+                        "capture snapshot gagal (unallocated, {label})"
+                    ));
                     state.shader_mode = ShaderMode::Inactive;
                     state.active_spec.shader = None;
                     let params = if direction >= 0 {
@@ -868,10 +919,32 @@ impl AnimBox {
             )
         };
 
-        let Some(captured) = shader::capture_widget_rgba(self.upcast_ref(), &child) else {
-            eprintln!("shellie: gagal capture offscreen snapshot '{label}'; fallback ke spring-drop");
-            self.fallback_from_shader(format!("capture snapshot gagal ({label})"));
-            return;
+        let captured = match shader::capture_widget_rgba(self.upcast_ref(), &child) {
+            Ok(cap) => cap,
+            Err(shader::CaptureError::NotReady(why)) => {
+                let mut give_up = false;
+                if let Ok(mut state) = self.imp().state.try_borrow_mut()
+                    && let ShaderMode::PendingCapture { ref mut wait_frames, .. } =
+                        state.shader_mode
+                {
+                    *wait_frames = wait_frames.saturating_add(1);
+                    give_up = *wait_frames > 8;
+                }
+                if give_up {
+                    eprintln!(
+                        "shellie: gagal capture offscreen snapshot '{label}' ({why}); fallback ke spring-drop"
+                    );
+                    self.fallback_from_shader(format!("capture snapshot gagal ({why}, {label})"));
+                }
+                return;
+            }
+            Err(shader::CaptureError::Failed(why)) => {
+                eprintln!(
+                    "shellie: gagal capture offscreen snapshot '{label}' ({why}); fallback ke spring-drop"
+                );
+                self.fallback_from_shader(format!("capture snapshot gagal ({why}, {label})"));
+                return;
+            }
         };
 
         let logical_size = captured.logical_size;
@@ -1077,9 +1150,36 @@ pub(crate) fn shader_progress(driver_value: f64, direction: i32) -> f32 {
     }
 }
 
+/// Applies `fixed_w` (exact `min == nat == w`) or `max_w` (ceiling) to a measured
+/// horizontal `(min, nat)` pair so long dynamic labels cannot stretch containers.
+pub(crate) fn clamp_horizontal_measure(
+    min: i32,
+    nat: i32,
+    fixed_w: Option<i32>,
+    max_w: Option<i32>,
+) -> (i32, i32) {
+    if let Some(w) = fixed_w.filter(|&v| v > 0) {
+        return (w, w);
+    }
+    if let Some(mw) = max_w.filter(|&v| v > 0) {
+        return (min.min(mw), nat.min(mw));
+    }
+    (min, nat)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clamp_horizontal_measure_locks_fixed_and_caps_max_width() {
+        assert_eq!(clamp_horizontal_measure(120, 640, Some(380), None), (380, 380));
+        assert_eq!(clamp_horizontal_measure(120, 640, None, Some(380)), (120, 380));
+        assert_eq!(clamp_horizontal_measure(500, 640, None, Some(380)), (380, 380));
+        assert_eq!(clamp_horizontal_measure(120, 260, None, Some(380)), (120, 260));
+        assert_eq!(clamp_horizontal_measure(120, 260, None, None), (120, 260));
+        assert_eq!(clamp_horizontal_measure(120, 640, Some(360), Some(500)), (360, 360));
+    }
 
     #[test]
     fn shader_progress_maps_open_and_close_consistently() {

@@ -693,7 +693,7 @@ dependencies = [
 
 [[package]]
 name = "shellie"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "async-channel",
  "glow",

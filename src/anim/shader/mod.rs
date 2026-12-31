@@ -85,30 +85,47 @@ pub struct CapturedTexture {
     pub rgba: Vec<u8>,
 }
 
+/// Failure mode when capturing a child widget's offscreen RGBA8 snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureError {
+    /// Widget layout/renderer/render-node is not ready yet; retry on the next frame tick.
+    NotReady(&'static str),
+    /// Unrecoverable capture error; immediately fall back to `spring-drop`.
+    Failed(&'static str),
+}
+
 /// Captures a 1x offscreen RGBA8 premultiplied snapshot of `child` using GTK4's active
 /// renderer (compatible with both Vulkan and OpenGL GSK renderers).
 ///
 /// Uses `parent.snapshot_child(child, ...)` and `child.compute_bounds(parent)` so the
 /// captured region matches the full **CSS border box** (border + padding + content) instead
 /// of GTK4's smaller inner content box returned by `child.width()`/`child.height()`.
-pub fn capture_widget_rgba(parent: &gtk4::Widget, child: &gtk4::Widget) -> Option<CapturedTexture> {
+pub fn capture_widget_rgba(
+    parent: &gtk4::Widget,
+    child: &gtk4::Widget,
+) -> Result<CapturedTexture, CaptureError> {
+    if !child.is_mapped() || !parent.is_mapped() {
+        return Err(CaptureError::NotReady("unmapped"));
+    }
+
     // `child.compute_bounds(parent)` returns the full border box (border + padding + content);
     // `child.width()` / `child.height()` omit CSS padding & borders and crop the right/bottom!
-    let (ox, oy, bw, bh) = if let Some(b) = child.compute_bounds(parent)
-        && b.width() > 0.0
-        && b.height() > 0.0
-    {
-        (b.x(), b.y(), b.width(), b.height())
-    } else {
-        (0.0, 0.0, parent.width() as f32, parent.height() as f32)
+    let Some(bounds) = child.compute_bounds(parent) else {
+        return Err(CaptureError::NotReady("no-bounds"));
     };
+    let (ox, oy, bw, bh) = (bounds.x(), bounds.y(), bounds.width(), bounds.height());
+    if bw <= 0.0 || bh <= 0.0 {
+        return Err(CaptureError::NotReady("zero-bounds"));
+    }
     let w = bw.ceil() as i32;
     let h = bh.ceil() as i32;
     if w <= 0 || h <= 0 {
-        return None;
+        return Err(CaptureError::NotReady("zero-size"));
     }
 
-    let renderer = child.native().and_then(|n| n.renderer())?;
+    let Some(renderer) = child.native().and_then(|n| n.renderer()) else {
+        return Err(CaptureError::NotReady("no-renderer"));
+    };
     let scale = child.scale_factor().max(1);
     let tex_w = w.saturating_mul(scale);
     let tex_h = h.saturating_mul(scale);
@@ -121,14 +138,16 @@ pub fn capture_widget_rgba(parent: &gtk4::Widget, child: &gtk4::Widget) -> Optio
         snapshot.translate(&graphene::Point::new(-ox, -oy));
     }
     parent.snapshot_child(child, &snapshot);
-    let node = snapshot.to_node()?;
+    let Some(node) = snapshot.to_node() else {
+        return Err(CaptureError::NotReady("empty-node"));
+    };
 
     let viewport = graphene::Rect::new(0.0, 0.0, tex_w as f32, tex_h as f32);
     let texture = renderer.render_texture(&node, Some(&viewport));
     let actual_w = texture.width();
     let actual_h = texture.height();
     if actual_w <= 0 || actual_h <= 0 {
-        return None;
+        return Err(CaptureError::Failed("zero-texture"));
     }
 
     let mut downloader = gdk::TextureDownloader::new(&texture);
@@ -152,10 +171,10 @@ pub fn capture_widget_rgba(parent: &gtk4::Widget, child: &gtk4::Widget) -> Optio
     };
 
     if rgba.len() < row_bytes.saturating_mul(actual_h as usize) {
-        return None;
+        return Err(CaptureError::Failed("short-rgba"));
     }
 
-    Some(CapturedTexture {
+    Ok(CapturedTexture {
         tex_width: actual_w,
         tex_height: actual_h,
         logical_size: (w as f32, h as f32),

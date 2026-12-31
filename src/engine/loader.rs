@@ -30,6 +30,7 @@ pub struct LoadedBundle {
     pub widget_files: Vec<PathBuf>,
     pub expanded_nodes: Vec<TemplateNode>,
     pub sources: Vec<SourceDef>,
+    pub overlay_names: Vec<String>,
     pub service_plan: ServicePlan,
 }
 
@@ -146,10 +147,15 @@ pub fn load_bundle_from_paths(
         Err(err) => return Err(vec![err]),
     };
 
-    // 4. Extract `<source>` definitions (tagging parent overlay if scoped inside one)
+    // 4. Extract `<source>` definitions (tagging parent overlay if scoped inside one),
+    // collect declarative overlay names (`overlay.active == '<name>'`),
     // and compute static Lazy Service Activation plan.
     let mut sources = Vec::new();
     collect_sources(&expanded_nodes, None, &mut sources);
+    let mut overlay_names = Vec::new();
+    collect_overlay_names(&expanded_nodes, &mut overlay_names);
+    overlay_names.sort_unstable();
+    overlay_names.dedup();
     let service_plan = ServicePlan::analyze(&expanded_nodes);
 
     Ok(LoadedBundle {
@@ -157,6 +163,7 @@ pub fn load_bundle_from_paths(
         widget_files,
         expanded_nodes,
         sources,
+        overlay_names,
         service_plan,
     })
 }
@@ -219,6 +226,30 @@ fn collect_sources(
     }
 }
 
+fn collect_overlay_names(nodes: &[TemplateNode], out: &mut Vec<String>) {
+    for node in nodes {
+        match node {
+            TemplateNode::Element(el) => {
+                if el.tag == "window"
+                    && let Some(name) = extract_overlay_name(el.static_attr("visible"))
+                {
+                    out.push(name);
+                }
+                collect_overlay_names(&el.children, out);
+            }
+            TemplateNode::If { children, .. }
+            | TemplateNode::For { children, .. }
+            | TemplateNode::List { children, .. } => {
+                collect_overlay_names(children, out);
+            }
+            TemplateNode::Source(_)
+            | TemplateNode::Slot { .. }
+            | TemplateNode::State { .. }
+            | TemplateNode::Bind { .. } => {}
+        }
+    }
+}
+
 /// Extracts `'wifi'` from `visible="overlay.active == 'wifi'"`.
 fn extract_overlay_name(visible_expr: Option<&str>) -> Option<String> {
     let raw = visible_expr?.trim();
@@ -231,6 +262,8 @@ fn extract_overlay_name(visible_expr: Option<&str>) -> Option<String> {
     (!unquoted.is_empty()).then(|| unquoted.to_owned())
 }
 
+type OverlaysChangedFn = Rc<dyn Fn(&[String])>;
+
 struct HostInner {
     app: gtk4::Application,
     bus: StateBus,
@@ -239,6 +272,7 @@ struct HostInner {
     widget_dirs: Vec<PathBuf>,
     extra_watch_dirs: Vec<PathBuf>,
     on_fs_change: Option<Rc<dyn Fn()>>,
+    on_overlays_changed: Option<OverlaysChangedFn>,
     runtime: Option<CompiledRuntime>,
     sources: SourceManager,
     service_plan: Option<ServicePlan>,
@@ -270,6 +304,7 @@ impl DeclarativeHost {
             widget_dirs,
             extra_watch_dirs: Vec::new(),
             on_fs_change: None,
+            on_overlays_changed: None,
             runtime: None,
             sources: SourceManager::new(),
             service_plan: None,
@@ -287,6 +322,12 @@ impl DeclarativeHost {
     /// file changes inside `~/.config/shellie/` or the active preset directory.
     pub fn set_on_fs_change(&self, cb: impl Fn() + 'static) {
         self.inner.borrow_mut().on_fs_change = Some(Rc::new(cb));
+    }
+
+    /// Registers a hook invoked whenever a new bundle is applied so `OverlayCoordinator`
+    /// stays synced with custom overlay names declared in `widgets/*.xml`.
+    pub fn set_on_overlays_changed(&self, cb: impl Fn(&[String]) + 'static) {
+        self.inner.borrow_mut().on_overlays_changed = Some(Rc::new(cb));
     }
 
     /// Atomically replaces the live compiled windows & `<source>` runners with a pre-validated
@@ -352,15 +393,19 @@ impl DeclarativeHost {
             Some(rt)
         };
 
-        let (old_runtime, mut old_sources) = {
+        let overlay_names = bundle.overlay_names.clone();
+        let (old_runtime, mut old_sources, on_overlays) = {
             let mut guard = self.inner.borrow_mut();
             let prev_rt = std::mem::replace(&mut guard.runtime, new_runtime);
             let prev_src = std::mem::replace(&mut guard.sources, new_sources);
             guard.service_plan = (!bundle.is_empty()).then_some(bundle.service_plan);
             guard.extra_watch_dirs = extra_watch_dirs;
-            (prev_rt, prev_src)
+            (prev_rt, prev_src, guard.on_overlays_changed.clone())
         };
 
+        if let Some(cb) = on_overlays {
+            cb(&overlay_names);
+        }
         old_sources.shutdown();
         if let Some(mut rt) = old_runtime {
             rt.teardown();
@@ -725,6 +770,39 @@ mod tests {
         assert_eq!(errs.len(), 1);
         assert!(errs[0].file.ends_with("broken.xml"));
         assert_eq!(errs[0].line, 2);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn collects_custom_overlay_names_and_links_pause_when_hidden_sources() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = env::temp_dir().join(format!("shellie_custom_ov_{nanos}"));
+        let comp_dir = root.join("components");
+        let widget_dir = root.join("widgets");
+        fs::create_dir_all(&comp_dir).unwrap();
+        fs::create_dir_all(&widget_dir).unwrap();
+
+        fs::write(
+            widget_dir.join("sysmon.xml"),
+            r#"<window name="shellie-sysmon" overlay-group="true" lazy-mount="true" visible="overlay.active == 'sysmon'">
+  <source name="sys" exec="echo ok" interval="2s" pause-when-hidden="true" />
+  <label text="sysmon" />
+</window>"#,
+        )
+        .unwrap();
+
+        let bundle = load_bundle_from_dirs(
+            std::slice::from_ref(&comp_dir),
+            std::slice::from_ref(&widget_dir),
+        )
+        .expect("custom overlay bundle must load");
+        assert_eq!(bundle.overlay_names, vec!["sysmon".to_owned()]);
+        assert_eq!(bundle.sources.len(), 1);
+        assert_eq!(bundle.sources[0].owner_overlay.as_deref(), Some("sysmon"));
 
         let _ = fs::remove_dir_all(&root);
     }
