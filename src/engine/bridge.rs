@@ -21,7 +21,7 @@ use crate::ui::{
     ClockSnapshot, OsdController, OsdKind, run_lock_command, volume_icon_name,
     wifi_signal_icon_name, wifi_status_icon_name,
 };
-use crate::ui::overlay::{OverlayCoordinator, OverlayId};
+use crate::ui::overlay::{OverlayCoordinator, OverlayId, normalize_overlay_name};
 use crate::wifi::{WifiCommand, WifiHandle, WifiNetwork, WifiStatus};
 
 use super::state_bus::StateBus;
@@ -36,6 +36,7 @@ pub fn publish_defaults(bus: &StateBus) {
     bus.set("overlay.active", "");
     bus.set("overlay.target_output", "");
     bus.set("theme.is_dark", false);
+    bus.set("theme.css_version", 0i64);
     bus.set("bar.edge", "top");
     bus.set("bar.size", 34i64);
     bus.set("niri.focused_output", "");
@@ -271,8 +272,18 @@ pub fn publish_clock(bus: &StateBus, snap: &ClockSnapshot) {
     bus.set("clock.iso", snap.iso.as_str());
 }
 
+#[allow(dead_code)]
 pub fn publish_overlay(bus: &StateBus, active: Option<OverlayId>) {
-    bus.set("overlay.active", active.map_or("", OverlayId::as_str));
+    publish_overlay_name(bus, active.map(OverlayId::as_str));
+}
+
+pub fn bump_css_version(bus: &StateBus) {
+    let next = bus.get("theme.css_version").as_i64().unwrap_or(0).saturating_add(1);
+    bus.set("theme.css_version", next);
+}
+
+pub fn publish_overlay_name(bus: &StateBus, active: Option<&str>) {
+    bus.set("overlay.active", active.unwrap_or(""));
 }
 
 #[allow(dead_code)]
@@ -546,6 +557,42 @@ pub struct ActionDeps {
     pub config: Rc<RefCell<Config>>,
 }
 
+fn handle_overlay_action(
+    bus: &StateBus,
+    overlays: &OverlayCoordinator,
+    ensure: &Rc<dyn Fn(ServiceKind)>,
+    action: &str,
+    is_open: bool,
+    args: &[Value],
+) -> Result<(), String> {
+    let name = args
+        .first()
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("{action} membutuhkan nama panel"))?;
+    let norm = normalize_overlay_name(name)
+        .ok_or_else(|| format!("nama overlay tidak valid '{name}' (gunakan [a-z0-9_-]+)"))?;
+    if let Some(out) = args.get(1).and_then(Value::as_str) {
+        bus.set("overlay.target_output", out);
+    }
+    if let Some(id) = OverlayId::from_name(&norm) {
+        crate::wake_services_for_overlay(ensure, id);
+    }
+    let bar_size = bus.get("bar.size").as_i64().unwrap_or(0) as i32;
+    let ok = if is_open {
+        overlays.open_name(&norm, bar_size)
+    } else {
+        overlays.toggle_name(&norm, bar_size)
+    };
+    if !ok {
+        let known = overlays.known_names();
+        return Err(format!(
+            "overlay '{norm}' tidak ditemukan (terdaftar: {})",
+            known.join(", ")
+        ));
+    }
+    Ok(())
+}
+
 /// Registers the standard v2 `namespace.action(...)` catalog on [`StateBus`].
 pub fn register_default_actions(bus: &StateBus, deps: ActionDeps) {
     // ── niri.* ──
@@ -598,22 +645,11 @@ pub fn register_default_actions(bus: &StateBus, deps: ActionDeps) {
         let bus_ov = bus.clone();
         let ensure = Rc::clone(&deps.ensure_service);
         bus.register_action_checked("overlay.toggle", move |args| {
-            let name = args
-                .first()
-                .and_then(Value::as_str)
-                .ok_or_else(|| "overlay.toggle membutuhkan nama panel".to_owned())?;
-            if name == "bar" {
+            if args.first().and_then(Value::as_str) == Some("bar") {
                 toggle_bar();
                 return Ok(());
             }
-            let id = OverlayId::from_name(name)
-                .ok_or_else(|| format!("nama overlay tidak dikenal '{name}'"))?;
-            if let Some(out) = args.get(1).and_then(Value::as_str) {
-                bus_ov.set("overlay.target_output", out);
-            }
-            crate::wake_services_for_overlay(&ensure, id);
-            overlays.toggle(id, bus_ov.get("bar.size").as_i64().unwrap_or(0) as i32);
-            Ok(())
+            handle_overlay_action(&bus_ov, &overlays, &ensure, "overlay.toggle", false, args)
         });
     }
     {
@@ -621,18 +657,7 @@ pub fn register_default_actions(bus: &StateBus, deps: ActionDeps) {
         let bus_ov = bus.clone();
         let ensure = Rc::clone(&deps.ensure_service);
         bus.register_action_checked("overlay.open", move |args| {
-            let name = args
-                .first()
-                .and_then(Value::as_str)
-                .ok_or_else(|| "overlay.open membutuhkan nama panel".to_owned())?;
-            let id = OverlayId::from_name(name)
-                .ok_or_else(|| format!("nama overlay tidak dikenal '{name}'"))?;
-            if let Some(out) = args.get(1).and_then(Value::as_str) {
-                bus_ov.set("overlay.target_output", out);
-            }
-            crate::wake_services_for_overlay(&ensure, id);
-            overlays.open(id, bus_ov.get("bar.size").as_i64().unwrap_or(0) as i32);
-            Ok(())
+            handle_overlay_action(&bus_ov, &overlays, &ensure, "overlay.open", true, args)
         });
     }
     {
@@ -1211,5 +1236,39 @@ mod tests {
                 .unwrap(),
             Value::Bool(true)
         );
+    }
+
+    #[test]
+    fn custom_overlay_toggle_works_and_rejects_invalid_or_unknown_names() {
+        let bus = StateBus::new();
+        publish_defaults(&bus);
+        let overlays = OverlayCoordinator::new();
+        {
+            let bus_ov = bus.clone();
+            overlays.add_change_listener(move |active| {
+                publish_overlay_name(&bus_ov, active);
+            });
+        }
+        overlays.sync_custom_overlays(&["sysmon".to_owned()]);
+
+        let ov_t = overlays.clone();
+        let bus_t = bus.clone();
+        let ensure: Rc<dyn Fn(ServiceKind)> = Rc::new(|_| {});
+        bus.register_action_checked("overlay.toggle", move |args| {
+            handle_overlay_action(&bus_t, &ov_t, &ensure, "overlay.toggle", false, args)
+        });
+
+        bus.dispatch("overlay.toggle", &[Value::from("sysmon"), Value::from("eDP-1")])
+            .unwrap();
+        assert_eq!(bus.get("overlay.active"), Value::from("sysmon"));
+        assert_eq!(bus.get("overlay.target_output"), Value::from("eDP-1"));
+
+        bus.dispatch("overlay.toggle", &[Value::from("sysmon")])
+            .unwrap();
+        assert_eq!(bus.get("overlay.active"), Value::from(""));
+
+        assert!(bus.dispatch("overlay.toggle", &[Value::from("")]).is_err());
+        assert!(bus.dispatch("overlay.toggle", &[Value::from("bad name!")]).is_err());
+        assert!(bus.dispatch("overlay.toggle", &[Value::from("nonexistent")]).is_err());
     }
 }

@@ -491,9 +491,9 @@ fn handle_cli(args: &[String], state_cell: &Rc<RefCell<Option<AppState>>>) -> gl
             glib::ExitCode::SUCCESS
         }
         ("toggle", Some(name)) => {
-            let Some(overlay_id) = OverlayId::from_name(name) else {
+            let Some(norm) = ui::overlay::normalize_overlay_name(name) else {
                 eprintln!(
-                    "shellie: target toggle tidak dikenal '{name}' (pakai: wallpaper | wifi | clipboard | screenshot | control-center | bluetooth | session | launcher | notifications | bar)"
+                    "shellie: nama overlay tidak valid '{name}' (gunakan [a-z0-9_-]+)"
                 );
                 return glib::ExitCode::FAILURE;
             };
@@ -501,9 +501,18 @@ fn handle_cli(args: &[String], state_cell: &Rc<RefCell<Option<AppState>>>) -> gl
             let overlays = state.overlays.clone();
             let ensure = Rc::clone(&state.ensure_service);
             drop(guard);
-            wake_services_for_overlay(&ensure, overlay_id);
-            overlays.toggle(overlay_id, bar_size);
-            glib::ExitCode::SUCCESS
+            if let Some(overlay_id) = OverlayId::from_name(&norm) {
+                wake_services_for_overlay(&ensure, overlay_id);
+            }
+            if overlays.toggle_name(&norm, bar_size) {
+                glib::ExitCode::SUCCESS
+            } else {
+                eprintln!(
+                    "shellie: target toggle tidak ditemukan '{norm}' (terdaftar: {}, bar)",
+                    overlays.known_names().join(", ")
+                );
+                glib::ExitCode::FAILURE
+            }
         }
         ("audio", Some(action)) => {
             let step = state.config.borrow().audio_step_percent;
@@ -705,9 +714,11 @@ fn build_ui(app: &gtk4::Application) -> AppState {
     let css_monitor = {
         let bg_cb = Rc::clone(&bg_surface_hint);
         let sync_cb = Rc::clone(&sync_theme_dark);
+        let bus_css = bus.clone();
         ui::css::load_and_watch(move |bg_color| {
             *bg_cb.borrow_mut() = bg_color;
             sync_cb();
+            engine::bridge::bump_css_version(&bus_css);
         })
     };
     let portal_theme_watcher = {
@@ -756,7 +767,7 @@ fn build_ui(app: &gtk4::Application) -> AppState {
     {
         let bus_ov = bus.clone();
         overlays.add_change_listener(move |active| {
-            engine::bridge::publish_overlay(&bus_ov, active);
+            engine::bridge::publish_overlay_name(&bus_ov, active);
         });
     }
 
@@ -945,6 +956,12 @@ fn build_ui(app: &gtk4::Application) -> AppState {
     }
 
     let declarative = engine::DeclarativeHost::start(app, bus.clone(), Rc::clone(&live_cfg));
+    {
+        let ov_sync = overlays.clone();
+        declarative.set_on_overlays_changed(move |names| {
+            ov_sync.sync_custom_overlays(names);
+        });
+    }
     let inspect_cell: Rc<RefCell<Option<engine::InspectServer>>> = Rc::new(RefCell::new(None));
 
     // Clean shutdown of background processes, sockets, timers, and declarative windows.
@@ -1080,6 +1097,7 @@ fn build_ui(app: &gtk4::Application) -> AppState {
                     anim::shader::builtins::set_preset_shader_dir(loaded.shader_dir.clone());
                     p_css.apply(loaded.style_css.as_deref());
                     apply_cfg(&effective_cfg);
+                    engine::bridge::bump_css_version(&bus_p);
                     decl.apply_bundle_with_trust(loaded.bundle, loaded.watch_dirs, commands_allowed);
                     *active_name_ref.borrow_mut() = loaded.manifest.name.clone();
                     bus_p.set("shell.preset", loaded.manifest.name.as_str());

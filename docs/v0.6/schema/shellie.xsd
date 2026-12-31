@@ -13,6 +13,8 @@
     <xs:attribute name="hexpand" type="xs:boolean"/>
     <xs:attribute name="vexpand" type="xs:boolean"/>
     <xs:attribute name="width" type="xs:integer"/>
+    <xs:attribute name="fixed-width" type="xs:integer"/>
+    <xs:attribute name="max-width" type="xs:integer"/>
     <xs:attribute name="height" type="xs:integer"/>
     <xs:attribute name="margin" type="xs:integer"/>
     <xs:attribute name="margin-top" type="xs:integer"/>
@@ -216,7 +218,6 @@
       <xs:attribute name="hpolicy" type="ScrollPolicyType" default="never"/>
       <xs:attribute name="vpolicy" type="ScrollPolicyType" default="automatic"/>
       <xs:attribute name="max-height" type="xs:integer"/>
-      <xs:attribute name="max-width" type="xs:integer"/>
     </xs:complexType>
   </xs:element>
 

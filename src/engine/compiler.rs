@@ -790,8 +790,6 @@ fn compile_window_instance(
     if exclusive {
         window.auto_exclusive_zone_enable();
         if let Some(edge) = infer_bar_edge(el.static_attr("anchor")) {
-            let bus_bar = ctx.bus.clone();
-            let out_bar = output_name.to_owned();
             let extra_margin = match edge {
                 "top" => base_mt,
                 "bottom" => base_mb,
@@ -799,56 +797,86 @@ fn compile_window_instance(
                 "right" => base_mr,
                 _ => 0,
             };
+            // Measure actual laid-out bar thickness across up to 3 stable frames and then
+            // stop (`ControlFlow::Break`, 0.0% idle CPU). Re-triggered cleanly on map, CSS
+            // hot-reload (`theme.css_version`), and integer/fractional DPI scale changes.
             let win_bar = window.clone();
-            window.connect_map(move |w| {
-                let thickness = if edge == "left" || edge == "right" {
-                    w.width()
-                } else {
-                    w.height()
-                };
-                if thickness > 0 {
-                    super::bridge::publish_bar_geometry_for_output(
-                        &bus_bar,
-                        &out_bar,
-                        edge,
-                        thickness + extra_margin,
-                    );
+            let measuring = Rc::new(Cell::new(false));
+            let last_thickness = Rc::new(Cell::new(0i32));
+            let stable_frames = Rc::new(Cell::new(0u8));
+            let bus_bar_m = ctx.bus.clone();
+            let out_bar_m = output_name.to_owned();
+            let schedule_bar_measure = Rc::new(move || {
+                last_thickness.set(0);
+                stable_frames.set(0);
+                if measuring.replace(true) {
+                    return;
                 }
-            });
-            // Measure actual laid-out bar thickness across the first frames (handles CSS/font settle)
-            // and stop immediately once stable so idle CPU remains 0.0%.
-            let bus_bar_tick = ctx.bus.clone();
-            let out_bar_tick = output_name.to_owned();
-            let last_thickness = Cell::new(0i32);
-            let stable_frames = Cell::new(0u8);
-            win_bar.add_tick_callback(move |w, _| {
-                if !w.is_mapped() {
-                    return glib::ControlFlow::Continue;
-                }
-                let thickness = if edge == "left" || edge == "right" {
-                    w.width()
-                } else {
-                    w.height()
-                };
-                if thickness > 0 {
-                    if last_thickness.replace(thickness) != thickness {
-                        stable_frames.set(0);
-                        super::bridge::publish_bar_geometry_for_output(
-                            &bus_bar_tick,
-                            &out_bar_tick,
-                            edge,
-                            thickness + extra_margin,
-                        );
+                let m_flag = Rc::clone(&measuring);
+                let last_t = Rc::clone(&last_thickness);
+                let stable_f = Rc::clone(&stable_frames);
+                let bus_cb = bus_bar_m.clone();
+                let out_cb = out_bar_m.clone();
+                win_bar.add_tick_callback(move |w, _| {
+                    if !w.is_mapped() {
+                        return glib::ControlFlow::Continue;
+                    }
+                    let thickness = if edge == "left" || edge == "right" {
+                        w.width()
                     } else {
-                        let n = stable_frames.get().saturating_add(1);
-                        stable_frames.set(n);
-                        if n >= 3 {
-                            return glib::ControlFlow::Break;
+                        w.height()
+                    };
+                    if thickness > 0 {
+                        if last_t.replace(thickness) != thickness {
+                            stable_f.set(0);
+                            super::bridge::publish_bar_geometry_for_output(
+                                &bus_cb,
+                                &out_cb,
+                                edge,
+                                thickness + extra_margin,
+                            );
+                        } else {
+                            let n = stable_f.get().saturating_add(1);
+                            stable_f.set(n);
+                            if n >= 3 {
+                                m_flag.set(false);
+                                return glib::ControlFlow::Break;
+                            }
                         }
                     }
-                }
-                glib::ControlFlow::Continue
+                    glib::ControlFlow::Continue
+                });
             });
+
+            let surface_hooked = Rc::new(Cell::new(false));
+            {
+                let sched_map = Rc::clone(&schedule_bar_measure);
+                let hooked = Rc::clone(&surface_hooked);
+                window.connect_map(move |w| {
+                    if !hooked.replace(true)
+                        && let Some(surf) = w.surface()
+                    {
+                        let sched_s = Rc::clone(&sched_map);
+                        surf.connect_scale_notify(move |_| {
+                            sched_s();
+                        });
+                    }
+                    sched_map();
+                });
+            }
+            {
+                let sched_dpi = Rc::clone(&schedule_bar_measure);
+                window.connect_scale_factor_notify(move |_| {
+                    sched_dpi();
+                });
+            }
+            {
+                let sched_css = Rc::clone(&schedule_bar_measure);
+                let css_keys = ["theme.css_version".to_owned()].into_iter().collect();
+                ctx.bind_keys(css_keys, move || {
+                    sched_css();
+                });
+            }
         }
     } else {
         // Full-screen overlay backdrops AND `follow-bar` windows span from `y = 0` (`-1`)
@@ -896,69 +924,76 @@ fn compile_window_instance(
     let anim_out_raw = el.static_attr("anim-out").map(str::to_owned);
     let has_anim = anim_in_raw.is_some() || anim_out_raw.is_some();
 
-    let anim_box = if has_anim {
+    let root_width_lock = extract_root_width_constraints(&ui_children);
+    let anim_box = if has_anim || root_width_lock.0.is_some() || root_width_lock.1.is_some() {
         let ab = AnimBox::new();
-        let in_is_auto = anim_in_raw
-            .as_deref()
-            .is_some_and(|s| s.trim().eq_ignore_ascii_case("bar-auto"));
-        let out_is_auto = anim_out_raw
-            .as_deref()
-            .is_some_and(|s| s.trim().eq_ignore_ascii_case("bar-auto"));
-        let (init_edge, _) = read_bar_geom();
-        let open_spec = if in_is_auto {
-            resolve_bar_auto_anim(&init_edge, false, anim_cfg)
-        } else {
-            anim_in_raw
+        ab.set_fixed_width(root_width_lock.0);
+        ab.set_max_width(root_width_lock.1);
+        if has_anim {
+            let in_is_auto = anim_in_raw
                 .as_deref()
-                .map(|s| parse_inline_anim_spec(s, false, anim_cfg))
-                .unwrap_or_else(|| anim_cfg.resolve_panel("default", false, 0.5).open)
-        };
-        let close_spec = if out_is_auto {
-            resolve_bar_auto_anim(&init_edge, true, anim_cfg)
-        } else {
-            anim_out_raw
+                .is_some_and(|s| s.trim().eq_ignore_ascii_case("bar-auto"));
+            let out_is_auto = anim_out_raw
                 .as_deref()
-                .map(|s| parse_inline_anim_spec(s, true, anim_cfg))
-                .unwrap_or_else(|| anim_cfg.resolve_panel("default", false, 0.5).close)
-        };
-        ab.set_panel_anim(ResolvedPanelAnim {
-            open: open_spec,
-            close: close_spec,
-            speed_multiplier: anim_cfg.speed_multiplier,
-        });
-        if in_is_auto || out_is_auto {
-            let ab_dyn = ab.clone();
-            let rbg = Rc::clone(&read_bar_geom);
-            let cfg_dyn = anim_cfg.clone();
-            let in_raw = anim_in_raw.clone();
-            let out_raw = anim_out_raw.clone();
-            let keys = [bar_edge_key.clone(), "bar.edge".to_owned()]
-                .into_iter()
-                .collect();
-            ctx.bind_keys(keys, move || {
-                let (edge, _) = rbg();
-                let open = if in_is_auto {
-                    resolve_bar_auto_anim(&edge, false, &cfg_dyn)
-                } else {
-                    in_raw
-                        .as_deref()
-                        .map(|s| parse_inline_anim_spec(s, false, &cfg_dyn))
-                        .unwrap_or_else(|| cfg_dyn.resolve_panel("default", false, 0.5).open)
-                };
-                let close = if out_is_auto {
-                    resolve_bar_auto_anim(&edge, true, &cfg_dyn)
-                } else {
-                    out_raw
-                        .as_deref()
-                        .map(|s| parse_inline_anim_spec(s, true, &cfg_dyn))
-                        .unwrap_or_else(|| cfg_dyn.resolve_panel("default", false, 0.5).close)
-                };
-                ab_dyn.set_panel_anim(ResolvedPanelAnim {
-                    open,
-                    close,
-                    speed_multiplier: cfg_dyn.speed_multiplier,
-                });
+                .is_some_and(|s| s.trim().eq_ignore_ascii_case("bar-auto"));
+            let (init_edge, _) = read_bar_geom();
+            let open_spec = if in_is_auto {
+                resolve_bar_auto_anim(&init_edge, false, anim_cfg)
+            } else {
+                anim_in_raw
+                    .as_deref()
+                    .map(|s| parse_inline_anim_spec(s, false, anim_cfg))
+                    .unwrap_or_else(|| anim_cfg.resolve_panel("default", false, 0.5).open)
+            };
+            let close_spec = if out_is_auto {
+                resolve_bar_auto_anim(&init_edge, true, anim_cfg)
+            } else {
+                anim_out_raw
+                    .as_deref()
+                    .map(|s| parse_inline_anim_spec(s, true, anim_cfg))
+                    .unwrap_or_else(|| anim_cfg.resolve_panel("default", false, 0.5).close)
+            };
+            ab.set_panel_anim(ResolvedPanelAnim {
+                open: open_spec,
+                close: close_spec,
+                speed_multiplier: anim_cfg.speed_multiplier,
             });
+            if in_is_auto || out_is_auto {
+                let ab_dyn = ab.clone();
+                let rbg = Rc::clone(&read_bar_geom);
+                let cfg_dyn = anim_cfg.clone();
+                let in_raw = anim_in_raw.clone();
+                let out_raw = anim_out_raw.clone();
+                let keys = [bar_edge_key.clone(), "bar.edge".to_owned()]
+                    .into_iter()
+                    .collect();
+                ctx.bind_keys(keys, move || {
+                    let (edge, _) = rbg();
+                    let open = if in_is_auto {
+                        resolve_bar_auto_anim(&edge, false, &cfg_dyn)
+                    } else {
+                        in_raw
+                            .as_deref()
+                            .map(|s| parse_inline_anim_spec(s, false, &cfg_dyn))
+                            .unwrap_or_else(|| cfg_dyn.resolve_panel("default", false, 0.5).open)
+                    };
+                    let close = if out_is_auto {
+                        resolve_bar_auto_anim(&edge, true, &cfg_dyn)
+                    } else {
+                        out_raw
+                            .as_deref()
+                            .map(|s| parse_inline_anim_spec(s, true, &cfg_dyn))
+                            .unwrap_or_else(|| cfg_dyn.resolve_panel("default", false, 0.5).close)
+                    };
+                    ab_dyn.set_panel_anim(ResolvedPanelAnim {
+                        open,
+                        close,
+                        speed_multiplier: cfg_dyn.speed_multiplier,
+                    });
+                });
+            }
+        } else {
+            ab.snap_open();
         }
         if let Some(ref slot) = panel_slot {
             slot.append(&ab);
@@ -1015,6 +1050,14 @@ fn compile_window_instance(
         if let Some(ref c) = built {
             *tracker_m.root_widget.borrow_mut() = Some(c.downgrade());
             if let Some(ref ab) = ab_mount {
+                // When AnimBox enforces the root panel's outer border-box width, clear child's
+                // content-box min-width so GTK4 never warns `allocation < minimum`.
+                if root_width_lock.0.is_some() || root_width_lock.1.is_some() {
+                    let (cw, ch) = c.size_request();
+                    if cw > 0 {
+                        c.set_size_request(-1, ch);
+                    }
+                }
                 ab.set_child(Some(c));
             } else if let Some(ref slot) = slot_mount {
                 while let Some(prev) = slot.first_child() {
@@ -1401,7 +1444,61 @@ fn compile_element(el: &ElementNode, ctx: &CompileCtx) -> Option<gtk4::Widget> {
 
     let skip_click_gesture = el.tag == "button";
     apply_universal_attrs(&widget, el, ctx, skip_click_gesture);
+
+    // Enforce explicit `fixed-width` / `max-width` on non-scroll containers so dynamic labels
+    // without `ellipsize="end"` cannot stretch the container past its configured limit.
+    if el.tag != "scroll" && el.tag != "image" {
+        let fw = el.static_attr("fixed-width").and_then(|s| s.parse::<i32>().ok());
+        let mw = el.static_attr("max-width").and_then(|s| s.parse::<i32>().ok());
+        let (lock_fw, lock_mw) = compute_width_constraints(fw, mw, None, false);
+        if lock_fw.is_some() || lock_mw.is_some() {
+            let (cw, ch) = widget.size_request();
+            if cw > 0 {
+                widget.set_size_request(-1, ch);
+            }
+            let bin = AnimBox::new();
+            bin.snap_open();
+            bin.set_fixed_width(lock_fw);
+            bin.set_max_width(lock_mw);
+            bin.set_child(Some(&widget));
+            return Some(bin.upcast());
+        }
+    }
     Some(widget)
+}
+
+/// Computes `(fixed_width, max_width)` for a panel container.
+/// Priority: `fixed-width` > `max-width` > `width` (when `lock_width_as_fixed` is true).
+pub(crate) fn compute_width_constraints(
+    fixed_width: Option<i32>,
+    max_width: Option<i32>,
+    width: Option<i32>,
+    lock_width_as_fixed: bool,
+) -> (Option<i32>, Option<i32>) {
+    if let Some(fw) = fixed_width.filter(|&w| w > 0) {
+        return (Some(fw), None);
+    }
+    if let Some(mw) = max_width.filter(|&w| w > 0) {
+        return (None, Some(mw));
+    }
+    if lock_width_as_fixed
+        && let Some(w) = width.filter(|&w| w > 0)
+    {
+        return (Some(w), None);
+    }
+    (None, None)
+}
+
+fn extract_root_width_constraints(nodes: &[TemplateNode]) -> (Option<i32>, Option<i32>) {
+    for node in nodes {
+        if let TemplateNode::Element(el) = node {
+            let fw = el.static_attr("fixed-width").and_then(|s| s.parse::<i32>().ok());
+            let mw = el.static_attr("max-width").and_then(|s| s.parse::<i32>().ok());
+            let w = el.static_attr("width").and_then(|s| s.parse::<i32>().ok());
+            return compute_width_constraints(fw, mw, w, true);
+        }
+    }
+    (None, None)
 }
 
 fn append_children_to_box(bx: &gtk4::Box, children: &[TemplateNode], ctx: &CompileCtx) {
@@ -3053,5 +3150,14 @@ mod tests {
             panic!("expected centerbox");
         };
         assert_eq!(cb.static_attr("orientation"), Some("vertical"));
+    }
+
+    #[test]
+    fn computes_panel_width_constraints_with_expected_priority() {
+        assert_eq!(compute_width_constraints(Some(360), Some(500), Some(380), true), (Some(360), None));
+        assert_eq!(compute_width_constraints(None, Some(420), Some(380), true), (None, Some(420)));
+        assert_eq!(compute_width_constraints(None, None, Some(380), true), (Some(380), None));
+        assert_eq!(compute_width_constraints(None, None, Some(380), false), (None, None));
+        assert_eq!(compute_width_constraints(Some(0), Some(-1), Some(0), true), (None, None));
     }
 }
