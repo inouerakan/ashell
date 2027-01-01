@@ -434,4 +434,40 @@ mod tests {
 
         let _ = fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn thumb_cache_key_invalidates_on_mtime_or_size_change() {
+        use std::time::Duration;
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("shellie_img_key_{nanos}.png"));
+        let fixed_mtime = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+
+        fs::write(&path, b"1234").unwrap();
+        let f = fs::File::options().write(true).open(&path).unwrap();
+        let _ = f.set_modified(fixed_mtime);
+        let k_base = thumb_cache_key(&path, 64, 64);
+        assert_eq!(k_base, thumb_cache_key(&path, 64, 64));
+
+        // Same path, same size, newer mtime -> cache key must change.
+        let _ = f.set_modified(fixed_mtime + Duration::from_secs(1));
+        let k_mtime = thumb_cache_key(&path, 64, 64);
+        assert_ne!(k_base, k_mtime);
+
+        // Same path, same mtime, different file size -> cache key must change.
+        fs::write(&path, b"12345678").unwrap();
+        let f2 = fs::File::options().write(true).open(&path).unwrap();
+        let _ = f2.set_modified(fixed_mtime);
+        let k_size = thumb_cache_key(&path, 64, 64);
+        assert_ne!(k_base, k_size);
+        assert_ne!(k_mtime, k_size);
+
+        // Different target size -> cache key must change.
+        assert_ne!(k_size, thumb_cache_key(&path, 128, 128));
+
+        let _ = fs::remove_file(&path);
+    }
 }

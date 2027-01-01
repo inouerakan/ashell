@@ -78,6 +78,14 @@
     </xs:restriction>
   </xs:simpleType>
 
+  <xs:simpleType name="ScrollAlignType">
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="start"/>
+      <xs:enumeration value="center"/>
+      <xs:enumeration value="end"/>
+    </xs:restriction>
+  </xs:simpleType>
+
   <xs:simpleType name="FitType">
     <xs:restriction base="xs:string">
       <xs:enumeration value="cover"/>
@@ -115,6 +123,7 @@
       <xs:element ref="switch"/>
       <xs:element ref="entry"/>
       <xs:element ref="progress"/>
+      <xs:element ref="linechart"/>
       <xs:element ref="separator"/>
       <xs:element ref="if"/>
       <xs:element ref="for"/>
@@ -122,6 +131,7 @@
       <xs:element ref="slot"/>
       <xs:element ref="BentoCard"/>
       <xs:element ref="PanelHeader"/>
+      <xs:any namespace="##other" processContents="lax"/>
     </xs:choice>
   </xs:group>
 
@@ -218,6 +228,10 @@
       <xs:attribute name="hpolicy" type="ScrollPolicyType" default="never"/>
       <xs:attribute name="vpolicy" type="ScrollPolicyType" default="automatic"/>
       <xs:attribute name="max-height" type="xs:integer"/>
+      <xs:attribute name="scroll-to" type="xs:string"/>
+      <xs:attribute name="scroll-align" type="ScrollAlignType" default="center"/>
+      <xs:attribute name="scroll-spring" type="xs:string" default="silky"/>
+      <xs:attribute name="scroll-smooth" type="xs:boolean" default="true"/>
     </xs:complexType>
   </xs:element>
 
@@ -331,6 +345,23 @@
       <xs:attributeGroup ref="UniversalAttrs"/>
       <xs:attribute name="value" type="xs:string" use="required"/>
       <xs:attribute name="orientation" type="OrientationType" default="horizontal"/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="linechart">
+    <xs:complexType>
+      <xs:attributeGroup ref="UniversalAttrs"/>
+      <xs:attribute name="series" type="xs:string" use="required"/>
+      <xs:attribute name="series2" type="xs:string"/>
+      <xs:attribute name="min" type="xs:string"/>
+      <xs:attribute name="max" type="xs:string"/>
+      <xs:attribute name="smooth" type="xs:boolean" default="true"/>
+      <xs:attribute name="fill" type="xs:boolean" default="false"/>
+      <xs:attribute name="dots" type="xs:boolean" default="false"/>
+      <xs:attribute name="ref-lines" type="xs:string"/>
+      <xs:attribute name="color" type="xs:string"/>
+      <xs:attribute name="color2" type="xs:string"/>
+      <xs:attribute name="stroke-width" type="xs:decimal" default="2.0"/>
     </xs:complexType>
   </xs:element>
 

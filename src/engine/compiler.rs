@@ -208,7 +208,7 @@ impl Drop for CompiledRuntime {
 }
 
 #[derive(Clone)]
-struct LocalRowBinding {
+pub(crate) struct LocalRowBinding {
     var_name: String,
     value_cell: Rc<RefCell<Value>>,
 }
@@ -262,8 +262,8 @@ fn find_widget_with_class(root: &gtk4::Widget, class_name: &str) -> Option<gtk4:
 
 type RowUpdaters = Rc<RefCell<Vec<Rc<dyn Fn()>>>>;
 
-struct CompileCtx {
-    bus: StateBus,
+pub(crate) struct CompileCtx {
+    pub(crate) bus: StateBus,
     anim_cfg: AnimationsConfig,
     image_max_cache_px: i32,
     locals: Vec<LocalRowBinding>,
@@ -271,6 +271,7 @@ struct CompileCtx {
     subs: Rc<RefCell<SubscriptionGroup>>,
     row_updaters: Option<RowUpdaters>,
     indicator_hook: Option<IndicatorHook>,
+    auto_scroll_hook: Option<super::auto_scroll::AutoScrollHook>,
 }
 
 impl CompileCtx {
@@ -303,6 +304,7 @@ impl CompileCtx {
             subs,
             row_updaters: Some(row_updaters),
             indicator_hook: self.indicator_hook.clone(),
+            auto_scroll_hook: self.auto_scroll_hook.clone(),
         }
     }
 
@@ -316,12 +318,31 @@ impl CompileCtx {
             subs: Rc::clone(&self.subs),
             row_updaters: self.row_updaters.clone(),
             indicator_hook: Some(hook),
+            auto_scroll_hook: self.auto_scroll_hook.clone(),
         }
+    }
+
+    fn with_auto_scroll(&self, hook: Option<super::auto_scroll::AutoScrollHook>) -> Self {
+        Self {
+            bus: self.bus.clone(),
+            anim_cfg: self.anim_cfg.clone(),
+            image_max_cache_px: self.image_max_cache_px,
+            locals: self.locals.clone(),
+            local_state: self.local_state.clone(),
+            subs: Rc::clone(&self.subs),
+            row_updaters: self.row_updaters.clone(),
+            indicator_hook: self.indicator_hook.clone(),
+            auto_scroll_hook: hook,
+        }
+    }
+
+    pub(crate) fn anim_cfg_clone(&self) -> AnimationsConfig {
+        self.anim_cfg.clone()
     }
 
     /// Binds a reactive update closure to global `StateBus` keys (frame-coalesced),
     /// per-window `<state>` entries (`state.<name>`), AND local `<for>`/`<list>` row updaters.
-    fn bind_keys(&self, keys: HashSet<String>, updater: impl Fn() + 'static) {
+    pub(crate) fn bind_keys(&self, keys: HashSet<String>, updater: impl Fn() + 'static) {
         let cb: Rc<dyn Fn()> = Rc::new(updater);
         cb();
 
@@ -366,11 +387,11 @@ impl CompileCtx {
         }
     }
 
-    fn snapshot_locals(&self) -> Vec<LocalRowBinding> {
+    pub(crate) fn snapshot_locals(&self) -> Vec<LocalRowBinding> {
         self.locals.clone()
     }
 
-    fn snapshot_local_state(&self) -> Option<LocalStateStore> {
+    pub(crate) fn snapshot_local_state(&self) -> Option<LocalStateStore> {
         self.local_state.clone()
     }
 }
@@ -537,6 +558,7 @@ fn compile_window_instance(
         subs: Rc::clone(&win_subs),
         row_updaters: None,
         indicator_hook: None,
+        auto_scroll_hook: None,
     };
 
     let name = el.static_attr("name").unwrap_or("shellie-widget");
@@ -1039,6 +1061,7 @@ fn compile_window_instance(
             subs: Rc::clone(&child_subs),
             row_updaters: None,
             indicator_hook: None,
+            auto_scroll_hook: None,
         };
         let built = compile_single_child(&ui_children, &child_ctx);
         let owned = std::mem::replace(
@@ -1107,6 +1130,7 @@ fn compile_window_instance(
         subs: Rc::clone(&ctx.subs),
         row_updaters: None,
         indicator_hook: None,
+        auto_scroll_hook: None,
     };
     apply_universal_attrs(window.upcast_ref(), el, &win_ctx, false);
 
@@ -1346,8 +1370,18 @@ fn compile_element(el: &ElementNode, ctx: &CompileCtx) -> Option<gtk4::Widget> {
             if let Some(mw) = el.static_attr("max-width").and_then(|s| s.parse::<i32>().ok()) {
                 sw.set_max_content_width(mw.max(1));
             }
-            if let Some(child) = compile_single_child(&el.children, ctx) {
-                sw.set_child(Some(&child));
+            if let Some(scroll_to_attr) = el.attr("scroll-to") {
+                let hook = super::auto_scroll::AutoScrollHook::new();
+                let child_ctx = ctx.with_auto_scroll(Some(hook.clone()));
+                if let Some(child) = compile_single_child(&el.children, &child_ctx) {
+                    sw.set_child(Some(&child));
+                }
+                super::auto_scroll::attach_auto_scroll(&sw, el, scroll_to_attr, ctx, hook);
+            } else {
+                let child_ctx = ctx.with_auto_scroll(None);
+                if let Some(child) = compile_single_child(&el.children, &child_ctx) {
+                    sw.set_child(Some(&child));
+                }
             }
             sw.upcast()
         }
@@ -1432,6 +1466,7 @@ fn compile_element(el: &ElementNode, ctx: &CompileCtx) -> Option<gtk4::Widget> {
         "switch" => compile_switch(el, ctx),
         "entry" => compile_entry(el, ctx),
         "progress" => compile_progress(el, ctx),
+        "linechart" => super::linechart::compile_linechart(el, ctx),
         "separator" => {
             let orientation = match el.static_attr("orientation").unwrap_or("horizontal") {
                 "vertical" => gtk4::Orientation::Vertical,
@@ -2218,6 +2253,7 @@ fn mount_for_into_container(
     let parent_locals = ctx.snapshot_locals();
     let parent_ls = ctx.snapshot_local_state();
     let indicator_hook = ctx.indicator_hook.clone();
+    let auto_scroll_hook = ctx.auto_scroll_hook.clone();
     let warned_cap = Rc::new(Cell::new(false));
 
     ctx.bind_keys(keys, move || {
@@ -2254,6 +2290,7 @@ fn mount_for_into_container(
         let parent_locals_ref = parent_locals.clone();
         let parent_ls_ref = parent_ls.clone();
         let ind_ref = indicator_hook.clone();
+        let scroll_ref = auto_scroll_hook.clone();
 
         reconciler.borrow_mut().reconcile(
             keyed_items,
@@ -2271,6 +2308,7 @@ fn mount_for_into_container(
                     subs: Rc::clone(&row_subs),
                     row_updaters: None,
                     indicator_hook: ind_ref.clone(),
+                    auto_scroll_hook: scroll_ref.clone(),
                 }
                 .with_row_scope(
                     item_var_s.clone(),
@@ -2314,6 +2352,9 @@ fn mount_for_into_container(
 
         if let Some(ref hook) = indicator_hook {
             hook.sync_container();
+        }
+        if let Some(ref hook) = auto_scroll_hook {
+            hook.schedule_recompute();
         }
     });
 }
@@ -2373,6 +2414,7 @@ fn compile_virtual_list(
             subs: Rc::clone(&row_subs),
             row_updaters: None,
             indicator_hook: None,
+            auto_scroll_hook: None,
         }
         .with_row_scope(
             item_var_s.clone(),
@@ -2621,7 +2663,7 @@ fn bind_visibility(widget: &gtk4::Widget, expr: Expr, ctx: &CompileCtx) {
     });
 }
 
-fn bind_attr_string(attr: &AttrValue, ctx: &CompileCtx, apply: impl Fn(String) + 'static) {
+pub(crate) fn bind_attr_string(attr: &AttrValue, ctx: &CompileCtx, apply: impl Fn(String) + 'static) {
     match attr {
         AttrValue::Static(s) => apply(s.clone()),
         AttrValue::Template(tpl) => bind_template_string(tpl, ctx, apply),
@@ -2641,7 +2683,7 @@ fn bind_template_string(tpl: &TemplateString, ctx: &CompileCtx, apply: impl Fn(S
     });
 }
 
-fn scope_from_locals_and_state(
+pub(crate) fn scope_from_locals_and_state(
     locals: &[LocalRowBinding],
     local_state: Option<&LocalStateStore>,
 ) -> EvalScope {

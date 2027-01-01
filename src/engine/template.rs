@@ -31,6 +31,7 @@ const PRIMITIVE_TAGS: &[&str] = &[
     "switch",
     "entry",
     "progress",
+    "linechart",
     "separator",
     "list",
 ];
@@ -190,6 +191,7 @@ pub struct SourceDef {
     pub name: String,
     pub kind: SourceKind,
     pub format: SourceFormat,
+    pub timeout_ms: u64,
     pub owner_overlay: Option<String>,
     pub pos: SourcePos,
 }
@@ -1060,15 +1062,24 @@ fn parse_source(
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
+    let allow_high_freq = matches!(
+        node.attribute("allow-high-freq").map(str::trim),
+        Some("true" | "1" | "yes")
+    );
+    let timeout_ms = match node.attribute("timeout") {
+        Some(raw) if !raw.trim().is_empty() => {
+            let parsed = parse_duration_ms(raw, &pos)?;
+            let min_ms = if allow_high_freq { 100 } else { 1000 };
+            parsed.clamp(min_ms, 60_000)
+        }
+        _ => 5000,
+    };
+
     let kind = match (exec_stream, exec_once) {
         (Some(cmd), None) => SourceKind::ExecStream {
             cmd: cmd.to_owned(),
         },
         (None, Some(cmd)) => {
-            let allow_high_freq = matches!(
-                node.attribute("allow-high-freq").map(str::trim),
-                Some("true" | "1" | "yes")
-            );
             let interval_raw = node.attribute("interval").unwrap_or("60s");
             let parsed_ms = parse_duration_ms(interval_raw, &pos)?;
             let interval_ms = if allow_high_freq {
@@ -1105,6 +1116,7 @@ fn parse_source(
         name,
         kind,
         format,
+        timeout_ms,
         owner_overlay: None,
         pos,
     })
@@ -1360,5 +1372,44 @@ mod tests {
         assert!(matches!(pf.nodes[0], TemplateNode::Source(_)));
         assert!(matches!(pf.nodes[1], TemplateNode::Source(_)));
         assert!(matches!(pf.nodes[2], TemplateNode::Element(_)));
+    }
+
+    #[test]
+    fn parses_durations_in_ms_s_m_h_and_source_timeout() {
+        let pos = SourcePos::new("t.xml", 1, 1);
+        assert_eq!(parse_duration_ms("500ms", &pos).unwrap(), 500);
+        assert_eq!(parse_duration_ms("5s", &pos).unwrap(), 5_000);
+        assert_eq!(parse_duration_ms("15m", &pos).unwrap(), 900_000);
+        assert_eq!(parse_duration_ms("1h", &pos).unwrap(), 3_600_000);
+        assert_eq!(parse_duration_ms("12", &pos).unwrap(), 12_000);
+        assert_eq!(parse_duration_ms("0ms", &pos).unwrap(), 1);
+        assert!(parse_duration_ms("abc", &pos).is_err());
+
+        let xml = r#"<window name="w">
+  <source name="weather" exec="echo hi" interval="15m" timeout="10s" format="json" />
+  <source name="fast" exec="echo fast" interval="2s" timeout="500ms" allow-high-freq="true" />
+</window>"#;
+        let parsed = parse_file("src.xml", xml).unwrap();
+        let mut sources = Vec::new();
+        for node in &parsed.nodes {
+            if let TemplateNode::Element(win) = node {
+                for ch in &win.children {
+                    if let TemplateNode::Source(s) = ch {
+                        sources.push(s);
+                    }
+                }
+            }
+        }
+        assert_eq!(sources.len(), 2);
+        assert_eq!(sources[0].timeout_ms, 10_000);
+        assert!(matches!(
+            sources[0].kind,
+            SourceKind::Exec { interval_ms: 900_000, allow_high_freq: false, .. }
+        ));
+        assert_eq!(sources[1].timeout_ms, 500);
+        assert!(matches!(
+            sources[1].kind,
+            SourceKind::Exec { interval_ms: 2_000, allow_high_freq: true, .. }
+        ));
     }
 }

@@ -1,3 +1,4 @@
+pub mod auto_scroll;
 pub mod bridge;
 pub mod compiler;
 pub mod controllers;
@@ -5,6 +6,7 @@ pub mod expr;
 pub mod image_cache;
 pub mod inspect;
 pub mod lazy;
+pub mod linechart;
 pub mod loader;
 pub mod reconcile;
 pub mod source;

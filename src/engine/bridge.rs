@@ -544,6 +544,7 @@ pub fn publish_tray(bus: &StateBus, items: &[TrayItem]) {
 /// Dependencies captured by built-in [`StateBus`] action handlers.
 pub struct ActionDeps {
     pub toggle_bar: Rc<dyn Fn()>,
+    pub refresh_source: Rc<dyn Fn(&str) -> bool>,
     pub overlays: OverlayCoordinator,
     pub audio_tx: Sender<AudioCommand>,
     pub brightness: BrightnessController,
@@ -1055,6 +1056,24 @@ pub fn register_default_actions(bus: &StateBus, deps: ActionDeps) {
             run_lock_command(&cmd);
         });
     }
+
+    // ── source.* ──
+    register_source_refresh_action(bus, Rc::clone(&deps.refresh_source));
+}
+
+fn register_source_refresh_action(bus: &StateBus, refresh_source: Rc<dyn Fn(&str) -> bool>) {
+    bus.register_action_checked("source.refresh", move |args| {
+        let name = args
+            .first()
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "source.refresh membutuhkan nama source".to_owned())?;
+        if !refresh_source(name) {
+            eprintln!("shellie: source.refresh: source '{name}' tidak ditemukan");
+        }
+        Ok(())
+    });
 }
 
 #[cfg(test)]
@@ -1271,5 +1290,28 @@ mod tests {
         assert!(bus.dispatch("overlay.toggle", &[Value::from("")]).is_err());
         assert!(bus.dispatch("overlay.toggle", &[Value::from("bad name!")]).is_err());
         assert!(bus.dispatch("overlay.toggle", &[Value::from("nonexistent")]).is_err());
+    }
+
+    #[test]
+    fn source_refresh_action_dispatches_and_handles_missing_safely() {
+        let bus = StateBus::new();
+        let called: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+        let called_cb = Rc::clone(&called);
+        register_source_refresh_action(
+            &bus,
+            Rc::new(move |name| {
+                called_cb.borrow_mut().push(name.to_owned());
+                name == "weather"
+            }),
+        );
+
+        bus.dispatch("source.refresh", &[Value::from("weather")])
+            .unwrap();
+        // Missing source must not fail/crash.
+        bus.dispatch("source.refresh", &[Value::from("unknown")])
+            .unwrap();
+        // Empty name returns a validation error.
+        assert!(bus.dispatch("source.refresh", &[Value::from("  ")]).is_err());
+        assert_eq!(called.borrow().as_slice(), &["weather", "unknown"]);
     }
 }

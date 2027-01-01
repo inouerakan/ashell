@@ -425,6 +425,11 @@ impl DeclarativeHost {
             .is_some_and(|rt| rt.toggle_window(name))
     }
 
+    /// Triggers an immediate safe refresh of `<source name="...">` on the active bundle.
+    pub fn refresh_source(&self, name: &str) -> bool {
+        self.inner.borrow().sources.refresh(name)
+    }
+
     /// Formats a live performance summary for `shellie inspect --perf`.
     pub fn perf_report(&self) -> String {
         let guard = self.inner.borrow();

@@ -1003,12 +1003,14 @@ fn build_ui(app: &gtk4::Application) -> AppState {
 
     {
         let decl_bar = declarative.clone();
+        let decl_src = declarative.clone();
         engine::bridge::register_default_actions(
             &bus,
             engine::bridge::ActionDeps {
                 toggle_bar: Rc::new(move || {
                     decl_bar.toggle_window("shellie-bar");
                 }),
+                refresh_source: Rc::new(move |name| decl_src.refresh_source(name)),
                 overlays: overlays.clone(),
                 audio_tx: audio_tx.clone(),
                 brightness: brightness.clone(),

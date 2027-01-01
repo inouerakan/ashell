@@ -71,8 +71,10 @@ impl PerfCounters {
 }
 
 trait ManagedSource {
+    fn name(&self) -> &str;
     fn start(&self);
     fn pause(&self);
+    fn refresh(&self) {}
     fn shutdown(&self);
     fn snapshot(&self) -> SourcePerfSnapshot;
 }
@@ -91,6 +93,10 @@ struct StreamSource {
 }
 
 impl ManagedSource for StreamSource {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
     fn start(&self) {
         if self.perf.active.replace(true) {
             return;
@@ -269,6 +275,7 @@ struct IntervalSource {
     name: String,
     cmd_str: String,
     interval_ms: u64,
+    timeout_ms: u64,
     format: SourceFormat,
     bus: StateBus,
     in_flight: Rc<Cell<bool>>,
@@ -289,6 +296,7 @@ impl IntervalSource {
         let format = self.format;
         let bus = self.bus.clone();
         let interval_ms = self.interval_ms;
+        let timeout_ms = self.timeout_ms;
 
         let next_id = glib::timeout_add_local_once(Duration::from_millis(interval_ms), move || {
             *sid_slot.borrow_mut() = None;
@@ -299,11 +307,13 @@ impl IntervalSource {
                 name,
                 cmd_str,
                 interval_ms,
+                timeout_ms,
                 format,
                 bus,
                 in_flight,
                 sid_slot,
                 perf,
+                false,
             );
         });
         *self.source_id.borrow_mut() = Some(next_id);
@@ -315,13 +325,15 @@ fn fire_interval_once(
     name: String,
     cmd_str: String,
     interval_ms: u64,
+    timeout_ms: u64,
     format: SourceFormat,
     bus: StateBus,
     in_flight: Rc<Cell<bool>>,
     source_id: Rc<RefCell<Option<glib::SourceId>>>,
     perf: Rc<PerfCounters>,
+    manual_refresh: bool,
 ) {
-    if !perf.active.get() {
+    if !manual_refresh && !perf.active.get() {
         return;
     }
     // Single-in-flight fuse: never pile up overlapping shell commands.
@@ -330,6 +342,7 @@ fn fire_interval_once(
         return;
     }
 
+    let timeout = Duration::from_millis(timeout_ms.clamp(100, 60_000));
     let (tx, rx) = async_channel::bounded::<(Option<Value>, u64, bool)>(1);
     let cmd_bg = cmd_str.clone();
     let name_bg = name.clone();
@@ -337,7 +350,7 @@ fn fire_interval_once(
         .name(format!("src-once-{name}"))
         .spawn(move || {
             let started = Instant::now();
-            let (out, was_truncated) = run_cmd_with_timeout(&cmd_bg, SOURCE_EXEC_TIMEOUT, &name_bg);
+            let (out, was_truncated) = run_cmd_with_timeout(&cmd_bg, timeout, &name_bg);
             let elapsed_ms = started.elapsed().as_millis() as u64;
             let parsed = out.map(|text| parse_source_payload(&text, format));
             let _ = tx.send_blocking((parsed, elapsed_ms, was_truncated));
@@ -351,7 +364,7 @@ fn fire_interval_once(
             if was_truncated {
                 perf.truncated_lines.fetch_add(1, Ordering::Relaxed);
             }
-            if perf.active.get()
+            if (perf.active.get() || manual_refresh)
                 && let Some(val) = opt_val
             {
                 perf.record_update();
@@ -372,11 +385,13 @@ fn fire_interval_once(
                         name,
                         cmd_str,
                         interval_ms,
+                        timeout_ms,
                         format,
                         bus,
                         in_flight_next,
                         sid_slot,
                         perf_next,
+                        false,
                     );
                 });
             *source_id.borrow_mut() = Some(next_id);
@@ -385,6 +400,10 @@ fn fire_interval_once(
 }
 
 impl ManagedSource for IntervalSource {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
     fn start(&self) {
         if self.perf.active.replace(true) {
             return;
@@ -393,11 +412,31 @@ impl ManagedSource for IntervalSource {
             self.name.clone(),
             self.cmd_str.clone(),
             self.interval_ms,
+            self.timeout_ms,
             self.format,
             self.bus.clone(),
             Rc::clone(&self.in_flight),
             Rc::clone(&self.source_id),
             Rc::clone(&self.perf),
+            false,
+        );
+    }
+
+    fn refresh(&self) {
+        if let Some(id) = self.source_id.borrow_mut().take() {
+            id.remove();
+        }
+        fire_interval_once(
+            self.name.clone(),
+            self.cmd_str.clone(),
+            self.interval_ms,
+            self.timeout_ms,
+            self.format,
+            self.bus.clone(),
+            Rc::clone(&self.in_flight),
+            Rc::clone(&self.source_id),
+            Rc::clone(&self.perf),
+            true,
         );
     }
 
@@ -501,6 +540,7 @@ impl SourceManager {
                     name: def.name.clone(),
                     cmd_str: cmd.clone(),
                     interval_ms: effective_ms,
+                    timeout_ms: def.timeout_ms,
                     format: def.format,
                     bus: bus.clone(),
                     in_flight: Rc::new(Cell::new(false)),
@@ -530,6 +570,19 @@ impl SourceManager {
         }
 
         self.sources.push(managed);
+    }
+
+    /// Immediately triggers a refresh on the `<source name="...">` matching `name`,
+    /// honoring single-in-flight and timeout guards. Returns `false` if not found.
+    pub fn refresh(&self, name: &str) -> bool {
+        let mut matched = false;
+        for src in &self.sources {
+            if src.name() == name {
+                src.refresh();
+                matched = true;
+            }
+        }
+        matched
     }
 
     pub fn perf_snapshots(&self) -> Vec<SourcePerfSnapshot> {
@@ -774,5 +827,51 @@ mod tests {
         let val = parse_source_payload(&out.unwrap(), SourceFormat::Json);
         assert_eq!(val.get_dotted("temp"), Some(&Value::Int(26)));
         assert_eq!(val.get_dotted("unit"), Some(&Value::from("C")));
+    }
+
+    #[test]
+    fn source_refresh_runs_once_respects_single_in_flight_and_ignores_missing() {
+        let ctx = glib::MainContext::default();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let _guard = loop {
+            match ctx.acquire() {
+                Ok(g) => break g,
+                Err(_) if Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(e) => panic!("acquire main context: {e}"),
+            }
+        };
+
+        let bus = StateBus::new();
+        let mut mgr = SourceManager::new();
+        mgr.spawn_all(
+            &[SourceDef {
+                name: "ping".to_owned(),
+                kind: SourceKind::Exec {
+                    cmd: "echo ok-refresh".to_owned(),
+                    interval_ms: 3_600_000,
+                    allow_high_freq: false,
+                },
+                format: SourceFormat::Text,
+                timeout_ms: 2000,
+                owner_overlay: Some("hidden-ov".to_owned()),
+                pos: super::super::template::SourcePos::new("test.xml", 1, 1),
+            }],
+            &bus,
+        );
+
+        assert!(!mgr.refresh("missing"));
+        assert!(mgr.refresh("ping"));
+        // Calling refresh again immediately while first run is in flight must be throttled safely.
+        assert!(mgr.refresh("ping"));
+
+        let end = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < end && bus.get("source.ping") != Value::from("ok-refresh") {
+            let _ = ctx.iteration(false);
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(bus.get("source.ping"), Value::from("ok-refresh"));
+        mgr.shutdown();
     }
 }
