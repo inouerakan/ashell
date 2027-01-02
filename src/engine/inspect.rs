@@ -22,10 +22,11 @@ pub fn inspect_socket_path() -> PathBuf {
 }
 
 pub type PerfReportFn = Rc<dyn Fn() -> String>;
+pub type TreeReportFn = Rc<dyn Fn(Option<&str>) -> String>;
 
 /// Event-driven Unix domain socket server running natively on the GTK4 main loop via
 /// `gio::SocketService` (0 extra threads, 0 polling, 0% idle CPU) powering
-/// `shellie inspect`, `shellie inspect --watch`, and `shellie inspect --perf`.
+/// `shellie inspect`, `shellie inspect --watch`, `shellie inspect --perf`, and `shellie inspect --tree`.
 pub struct InspectServer {
     path: PathBuf,
     service: gio::SocketService,
@@ -34,7 +35,16 @@ pub struct InspectServer {
 }
 
 impl InspectServer {
+    #[allow(dead_code)]
     pub fn start_with_perf(bus: StateBus, perf_fn: Option<PerfReportFn>) -> Option<Self> {
+        Self::start_with_reporters(bus, perf_fn, None)
+    }
+
+    pub fn start_with_reporters(
+        bus: StateBus,
+        perf_fn: Option<PerfReportFn>,
+        tree_fn: Option<TreeReportFn>,
+    ) -> Option<Self> {
         let path = inspect_socket_path();
         if path.exists() {
             let _ = fs::remove_file(&path);
@@ -65,8 +75,9 @@ impl InspectServer {
             let bus = bus_cb.clone();
             let subs = Rc::clone(&subs_cb);
             let perf = perf_fn.clone();
+            let tree = tree_fn.clone();
             glib::spawn_future_local(async move {
-                handle_connection(conn, bus, subs, perf).await;
+                handle_connection(conn, bus, subs, perf, tree).await;
             });
             true
         });
@@ -104,6 +115,7 @@ async fn handle_connection(
     bus: StateBus,
     active_subs: Rc<RefCell<Vec<SubscriptionId>>>,
     perf_fn: Option<PerfReportFn>,
+    tree_fn: Option<TreeReportFn>,
 ) {
     let input = gio::DataInputStream::new(&conn.input_stream());
     let output = conn.output_stream();
@@ -117,6 +129,18 @@ async fn handle_connection(
         let report = perf_fn
             .as_ref()
             .map_or_else(|| "perf reporter belum aktif\n".to_owned(), |f| f());
+        let _ = output
+            .write_all_future(report.into_bytes(), glib::Priority::DEFAULT)
+            .await;
+        let _ = conn.close_future(glib::Priority::DEFAULT).await;
+        return;
+    }
+
+    if cmd == "TREE" || cmd.starts_with("TREE ") {
+        let filter = cmd.strip_prefix("TREE ").map(str::trim).filter(|s| !s.is_empty());
+        let report = tree_fn
+            .as_ref()
+            .map_or_else(|| "tree inspector belum aktif\n".to_owned(), |f| f(filter));
         let _ = output
             .write_all_future(report.into_bytes(), glib::Priority::DEFAULT)
             .await;
@@ -188,6 +212,13 @@ pub fn run_inspect_cli(watch: bool) -> glib::ExitCode {
 
 pub fn run_inspect_perf_cli() -> glib::ExitCode {
     run_inspect_mode("PERF")
+}
+
+pub fn run_inspect_tree_cli(window: Option<&str>) -> glib::ExitCode {
+    match window.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(name) => run_inspect_mode(&format!("TREE {name}")),
+        None => run_inspect_mode("TREE"),
+    }
 }
 
 fn run_inspect_mode(mode: &str) -> glib::ExitCode {

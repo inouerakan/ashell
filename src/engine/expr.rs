@@ -849,6 +849,60 @@ fn apply_pipe(name: &str, input: Value, args: &[Value]) -> Result<Value, ExprErr
             };
             Ok(Value::Int(n as i64))
         }
+        "first" => Ok(match input {
+            Value::List(v) => v.into_iter().next().unwrap_or(Value::Null),
+            Value::String(s) => Value::String(s.chars().next().map_or_else(String::new, |c| c.to_string())),
+            other => other,
+        }),
+        "last" => Ok(match input {
+            Value::List(v) => v.into_iter().last().unwrap_or(Value::Null),
+            Value::String(s) => Value::String(s.chars().next_back().map_or_else(String::new, |c| c.to_string())),
+            other => other,
+        }),
+        "slice" => {
+            let resolve_idx = |raw: i64, len: usize| -> usize {
+                let len_i = len as i64;
+                if raw < 0 {
+                    (len_i + raw).clamp(0, len_i) as usize
+                } else {
+                    raw.clamp(0, len_i) as usize
+                }
+            };
+            match input {
+                Value::List(items) => {
+                    let len = items.len();
+                    let start = args.first().and_then(Value::as_i64).map_or(0, |n| resolve_idx(n, len));
+                    let end = args.get(1).and_then(Value::as_i64).map_or(len, |n| resolve_idx(n, len));
+                    if start >= end {
+                        Ok(Value::List(Vec::new()))
+                    } else {
+                        Ok(Value::List(items[start..end].to_vec()))
+                    }
+                }
+                Value::String(s) => {
+                    let chars: Vec<char> = s.chars().collect();
+                    let len = chars.len();
+                    let start = args.first().and_then(Value::as_i64).map_or(0, |n| resolve_idx(n, len));
+                    let end = args.get(1).and_then(Value::as_i64).map_or(len, |n| resolve_idx(n, len));
+                    if start >= end {
+                        Ok(Value::String(String::new()))
+                    } else {
+                        Ok(Value::String(chars[start..end].iter().collect()))
+                    }
+                }
+                other => Ok(other),
+            }
+        }
+        "join" => {
+            let sep = args.first().map_or(", ".to_owned(), Value::to_display_string);
+            match input {
+                Value::List(items) => {
+                    let parts: Vec<String> = items.iter().map(Value::to_display_string).collect();
+                    Ok(Value::String(parts.join(&sep)))
+                }
+                other => Ok(Value::String(other.to_display_string())),
+            }
+        }
         other => Err(ExprError::runtime(format!("formatter pipe tidak dikenal: '{other}'"))),
     }
 }
@@ -1708,6 +1762,67 @@ mod tests {
         assert_eq!(
             Expr::parse("$output").unwrap().eval(&bus, &scoped).unwrap(),
             Value::from("eDP-1")
+        );
+    }
+
+    #[test]
+    fn supports_collection_pipes_slice_first_last_and_join() {
+        let bus = StateBus::new();
+        bus.set(
+            "items",
+            Value::List(vec![
+                Value::from("alpha"),
+                Value::from("beta"),
+                Value::from("gamma"),
+                Value::from("delta"),
+            ]),
+        );
+        bus.set("empty", Value::List(Vec::new()));
+        let scope = EvalScope::empty();
+
+        assert_eq!(
+            Expr::parse("items | first").unwrap().eval(&bus, &scope).unwrap(),
+            Value::from("alpha")
+        );
+        assert_eq!(
+            Expr::parse("items | last").unwrap().eval(&bus, &scope).unwrap(),
+            Value::from("delta")
+        );
+        assert_eq!(
+            Expr::parse("empty | first").unwrap().eval(&bus, &scope).unwrap(),
+            Value::Null
+        );
+        assert_eq!(
+            Expr::parse("empty | last").unwrap().eval(&bus, &scope).unwrap(),
+            Value::Null
+        );
+        assert_eq!(
+            Expr::parse("items | slice(1, 3) | join(' - ')")
+                .unwrap()
+                .eval(&bus, &scope)
+                .unwrap(),
+            Value::from("beta - gamma")
+        );
+        assert_eq!(
+            Expr::parse("items | slice(-2) | join(',')")
+                .unwrap()
+                .eval(&bus, &scope)
+                .unwrap(),
+            Value::from("gamma,delta")
+        );
+        assert_eq!(
+            Expr::parse("items | slice(3, 1) | len")
+                .unwrap()
+                .eval(&bus, &scope)
+                .unwrap(),
+            Value::Int(0)
+        );
+        assert_eq!(
+            Expr::parse("'shellie' | slice(0, 4)")
+                .unwrap()
+                .eval(&bus, &scope)
+                .unwrap(),
+            Value::from("shel")
         );
     }
 }

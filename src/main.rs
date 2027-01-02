@@ -106,6 +106,9 @@ fn try_handle_local_cli(args: &[String]) -> Option<glib::ExitCode> {
     match (cmd, sub) {
         ("validate", target) => Some(run_validate(target.map(Path::new))),
         ("inspect", Some("--perf" | "-p")) => Some(engine::inspect::run_inspect_perf_cli()),
+        ("inspect", Some("--tree" | "-t")) => {
+            Some(engine::inspect::run_inspect_tree_cli(args.get(2).map(String::as_str)))
+        }
         ("inspect", flag) => {
             let watch = matches!(flag, Some("--watch" | "-w"));
             Some(engine::inspect::run_inspect_cli(watch))
@@ -726,6 +729,7 @@ fn build_ui(app: &gtk4::Application) -> AppState {
         })
     };
 
+    let baseline_css = ui::css::BaselineResetCss::new(&initial_cfg);
     let css_monitor = {
         let bg_cb = Rc::clone(&bg_surface_hint);
         let sync_cb = Rc::clone(&sync_theme_dark);
@@ -1029,6 +1033,7 @@ fn build_ui(app: &gtk4::Application) -> AppState {
 
     let apply_ui_config: Rc<dyn Fn(&Config)> = {
         let live_cfg_ref = Rc::clone(&live_cfg);
+        let baseline_cfg = baseline_css.clone();
         let theme_cfg = theme_css.clone();
         let osd_cfg = osd.clone();
         let toast_cfg = toast_ctrl.clone();
@@ -1044,6 +1049,7 @@ fn build_ui(app: &gtk4::Application) -> AppState {
             media_cfg.set_fetch_remote_art(cfg.fetch_remote_album_art);
             osd_cfg.set_timeout_ms(1500);
             toast_cfg.set_default_timeout_ms(cfg.notification_default_timeout_ms);
+            baseline_cfg.apply(cfg.css_reset);
             theme_cfg.apply(cfg);
             let _ = wp_tx_cfg.send_blocking(wallpaper::PickerCommand::UpdateConfig(
                 cfg.panels.wallpaper.clone(),
@@ -1354,9 +1360,11 @@ fn build_ui(app: &gtk4::Application) -> AppState {
     }
 
     let decl_perf = declarative.clone();
-    *inspect_cell.borrow_mut() = engine::InspectServer::start_with_perf(
+    let decl_tree = declarative.clone();
+    *inspect_cell.borrow_mut() = engine::InspectServer::start_with_reporters(
         bus.clone(),
         Some(Rc::new(move || decl_perf.perf_report())),
+        Some(Rc::new(move |win| decl_tree.tree_report(win))),
     );
 
     AppState {

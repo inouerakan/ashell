@@ -175,6 +175,7 @@ pub struct GtkForSlot {
     pub widget: gtk4::Widget,
     pub on_item_update: Box<dyn Fn(&Value)>,
     pub _subs: SubscriptionGroup,
+    pub _cleanup: Option<Box<dyn std::any::Any>>,
 }
 
 /// Container adapter allowing `<for>` to reconcile cleanly inside both `gtk4::Box` and `gtk4::FlowBox`.

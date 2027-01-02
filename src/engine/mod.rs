@@ -5,6 +5,7 @@ pub mod controllers;
 pub mod expr;
 pub mod image_cache;
 pub mod inspect;
+pub mod layout_bin;
 pub mod lazy;
 pub mod linechart;
 pub mod loader;

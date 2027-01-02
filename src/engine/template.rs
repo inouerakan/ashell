@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use super::expr::{Expr, TemplateSegment, TemplateString};
@@ -12,7 +12,7 @@ const NS_XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 const MAX_COMPONENT_DEPTH: usize = 16;
 pub const MAX_TAG_DEPTH: usize = 32;
 
-/// Known lowercase built-in primitive tags in the `shellie` v0.6 DSL.
+/// Known lowercase built-in primitive tags in the `shellie` v0.7 DSL.
 const PRIMITIVE_TAGS: &[&str] = &[
     "window",
     "box",
@@ -20,6 +20,9 @@ const PRIMITIVE_TAGS: &[&str] = &[
     "overlay",
     "scroll",
     "grid",
+    "flowbox",
+    "popover",
+    "spacer",
     "stack",
     "anim",
     "indicator",
@@ -259,12 +262,257 @@ pub enum TemplateNode {
     Source(SourceDef),
 }
 
+/// Universal attributes accepted on every primitive element and forwarded from `<Component>`
+/// call-sites onto the expanded root element.
+pub const UNIVERSAL_ATTRS: &[&str] = &[
+    "id",
+    "class",
+    "style",
+    "tooltip",
+    "halign",
+    "valign",
+    "hexpand",
+    "vexpand",
+    "width",
+    "min-width",
+    "fixed-width",
+    "max-width",
+    "height",
+    "min-height",
+    "fixed-height",
+    "max-height",
+    "margin",
+    "margin-top",
+    "margin-bottom",
+    "margin-left",
+    "margin-right",
+];
+
+/// Returns all known non-namespaced attributes (excluding `if` and `slot` which are handled
+/// before attribute lists) for a primitive tag, or `None` for custom components.
+pub fn known_attrs_for_tag(tag: &str) -> Option<&'static [&'static str]> {
+    match tag {
+        "window" => Some(&[
+            "name",
+            "output",
+            "layer",
+            "anchor",
+            "exclusive",
+            "follow-bar",
+            "bar-gap",
+            "keyboard",
+            "visible",
+            "overlay-group",
+            "lazy-mount",
+            "anim-in",
+            "anim-out",
+            "stagger",
+        ]),
+        "box" => Some(&[
+            "orientation",
+            "spacing",
+            "gap",
+            "pad",
+            "pad-x",
+            "pad-y",
+            "pad-top",
+            "pad-bottom",
+            "pad-left",
+            "pad-right",
+            "justify",
+            "align",
+            "homogeneous",
+        ]),
+        "centerbox" => Some(&["orientation"]),
+        "overlay" => Some(&[]),
+        "scroll" => Some(&[
+            "hpolicy",
+            "vpolicy",
+            "max-height",
+            "max-width",
+            "scroll-to",
+            "scroll-align",
+            "scroll-spring",
+            "scroll-smooth",
+        ]),
+        "grid" => Some(&["columns", "row-spacing", "col-spacing", "gap", "homogeneous"]),
+        "flowbox" => Some(&[
+            "row-spacing",
+            "col-spacing",
+            "gap",
+            "min-cols",
+            "max-cols",
+            "homogeneous",
+            "selection",
+        ]),
+        "popover" => Some(&["position", "has-arrow", "autohide"]),
+        "spacer" => Some(&["size"]),
+        "stack" => Some(&["active", "transition"]),
+        "anim" => Some(&["visible", "in", "out", "origin"]),
+        "indicator" => Some(&["target", "spring", "stretch"]),
+        "label" => Some(&["text", "ellipsize", "max-chars", "wrap", "markup"]),
+        "icon" => Some(&["name", "size"]),
+        "image" => Some(&["src", "fit"]),
+        "button" => Some(&["disabled"]),
+        "slider" => Some(&["min", "max", "step", "value", "orientation"]),
+        "switch" => Some(&["active", "disabled"]),
+        "entry" => Some(&["placeholder", "text", "password", "autofocus"]),
+        "progress" => Some(&["value", "orientation"]),
+        "linechart" => Some(&[
+            "series",
+            "series2",
+            "min",
+            "max",
+            "smooth",
+            "fill",
+            "dots",
+            "ref-lines",
+            "color",
+            "color2",
+            "stroke-width",
+        ]),
+        "separator" => Some(&["orientation"]),
+        _ => None,
+    }
+}
+
+fn known_attrs_for_structural_tag(tag: &str) -> Option<&'static [&'static str]> {
+    match tag {
+        "component" => Some(&["name", "props"]),
+        "if" => Some(&["test"]),
+        "for" => Some(&["each", "key"]),
+        "list" => Some(&["each", "key", "item-height"]),
+        "state" => Some(&["name", "default", "persist"]),
+        "bind" => Some(&["key", "action"]),
+        "slot" => Some(&["name"]),
+        "source" => Some(&[
+            "name",
+            "exec",
+            "exec-stream",
+            "interval",
+            "format",
+            "allow-high-freq",
+            "timeout",
+            "pause-when-hidden",
+        ]),
+        _ => None,
+    }
+}
+
+fn attr_hint_message(attr_name: &str, candidates: &[&str]) -> String {
+    match attr_name {
+        "padding" | "padding-top" | "padding-bottom" | "padding-left" | "padding-right" => {
+            " — atur lewat CSS 'padding' atau inline style=\"padding: ...;\"".to_owned()
+        }
+        "gap" => " — gunakan atribut 'spacing' pada <box> atau 'row-spacing'/'col-spacing' pada <grid>".to_owned(),
+        "align-items" | "justify-content" | "align" | "text-align" => {
+            " — gunakan 'halign' / 'valign' (start|center|end|fill)".to_owned()
+        }
+        "flex-direction" | "direction" => {
+            " — gunakan 'orientation' (horizontal|vertical)".to_owned()
+        }
+        "display" | "position" | "z-index" | "overflow" | "backdrop-filter" | "cursor"
+        | "line-height" => " — properti web tidak didukung di XML; gunakan widget/CSS GTK4".to_owned(),
+        _ => crate::config::suggest_closest_key(attr_name, candidates)
+            .map(|s| format!(" — maksud Anda '{s}'?"))
+            .unwrap_or_default(),
+    }
+}
+
+/// Checks parsed XML nodes (pre-expansion) for unknown attributes (`XML001`), optionally
+/// validating PascalCase `<Component>` call-sites against `registry`.
+pub fn audit_xml_unknown_attrs(
+    nodes: &[TemplateNode],
+    registry: Option<&ComponentRegistry>,
+) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for node in nodes {
+        audit_node_unknown_attrs(node, None, registry, &mut warnings);
+    }
+    warnings
+}
+
+fn audit_node_unknown_attrs(
+    node: &TemplateNode,
+    parent_tag: Option<&str>,
+    registry: Option<&ComponentRegistry>,
+    out: &mut Vec<String>,
+) {
+    match node {
+        TemplateNode::Element(el) => {
+            let is_component = el.tag.chars().next().is_some_and(char::is_uppercase);
+            if is_component {
+                if let Some(def) = registry.and_then(|r| r.get(&el.tag)) {
+                    let mut candidates: Vec<&str> = UNIVERSAL_ATTRS.to_vec();
+                    for p in &def.props {
+                        candidates.push(p.name.as_str());
+                    }
+                    if parent_tag == Some("stack") {
+                        candidates.push("name");
+                    }
+                    for (attr_name, _) in &el.attrs {
+                        if !candidates.contains(&attr_name.as_str()) {
+                            let hint = attr_hint_message(attr_name, &candidates);
+                            out.push(format!(
+                                "[XML001] {}: atribut '{attr_name}' tidak dikenal pada komponen <{}>{hint}",
+                                el.pos, el.tag
+                            ));
+                        }
+                    }
+                }
+            } else if let Some(tag_attrs) = known_attrs_for_tag(&el.tag) {
+                let mut candidates: Vec<&str> = Vec::with_capacity(
+                    UNIVERSAL_ATTRS.len() + tag_attrs.len() + 1,
+                );
+                candidates.extend_from_slice(UNIVERSAL_ATTRS);
+                candidates.extend_from_slice(tag_attrs);
+                if parent_tag == Some("stack") && !candidates.contains(&"name") {
+                    candidates.push("name");
+                }
+                for (attr_name, _) in &el.attrs {
+                    if !candidates.contains(&attr_name.as_str()) {
+                        let hint = attr_hint_message(attr_name, &candidates);
+                        out.push(format!(
+                            "[XML001] {}: atribut '{attr_name}' tidak dikenal pada <{}>{hint}",
+                            el.pos, el.tag
+                        ));
+                    }
+                }
+            }
+
+            // Validate inline `style="..."` declarations against CSS001/CSS003 too.
+            if let Some(style_attr) = el.attr("style")
+                && let Some(raw_style) = style_attr.as_static()
+            {
+                let pos_s = el.pos.to_string();
+                out.extend(crate::preset::lint::lint_inline_css(&pos_s, raw_style));
+            }
+
+            for ch in &el.children {
+                audit_node_unknown_attrs(ch, Some(el.tag.as_str()), registry, out);
+            }
+        }
+        TemplateNode::If { children, .. }
+        | TemplateNode::For { children, .. }
+        | TemplateNode::List { children, .. } => {
+            for ch in children {
+                audit_node_unknown_attrs(ch, parent_tag, registry, out);
+            }
+        }
+        TemplateNode::State { .. }
+        | TemplateNode::Bind { .. }
+        | TemplateNode::Slot { .. }
+        | TemplateNode::Source(_) => {}
+    }
+}
+
 /// Parsed content of a single `.xml` file (may contain `<component>`, `<source>`, and/or
 /// `<window>` / widget nodes).
 #[derive(Debug, Clone, Default)]
 pub struct ParsedFile {
     pub components: Vec<ComponentDef>,
     pub nodes: Vec<TemplateNode>,
+    pub warnings: Vec<String>,
 }
 
 /// Registry of reusable PascalCase `<component>` definitions.
@@ -320,9 +568,11 @@ pub fn parse_file(file_label: &str, source: &str) -> Result<ParsedFile, Template
         if tag == "component" {
             parsed
                 .components
-                .push(parse_component(&doc, child, file_label)?);
+                .push(parse_component(&doc, child, file_label, &mut parsed.warnings)?);
         } else {
-            parsed.nodes.push(parse_node(&doc, child, file_label, 1)?);
+            parsed
+                .nodes
+                .push(parse_node(&doc, child, file_label, 1, &mut parsed.warnings)?);
         }
     }
 
@@ -352,12 +602,64 @@ pub fn expand_nodes(
     Ok(out)
 }
 
+#[derive(Default)]
+struct SlotSet {
+    default: Vec<TemplateNode>,
+    named: HashMap<String, Vec<TemplateNode>>,
+}
+
+fn collect_declared_slot_names(nodes: &[TemplateNode], out: &mut HashSet<String>) {
+    for node in nodes {
+        match node {
+            TemplateNode::Slot { name: Some(n), .. } => {
+                out.insert(n.clone());
+            }
+            TemplateNode::Element(el) => collect_declared_slot_names(&el.children, out),
+            TemplateNode::If { children, .. }
+            | TemplateNode::For { children, .. }
+            | TemplateNode::List { children, .. } => {
+                collect_declared_slot_names(children, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn substitute_event_expr(
+    expr: &Expr,
+    props: &HashMap<String, Expr>,
+    pos: &SourcePos,
+) -> Result<Expr, TemplateError> {
+    if let Expr::Path(prop_name) = expr
+        && let Some(bound) = props.get(prop_name)
+    {
+        return match bound {
+            Expr::Literal(Value::String(action_src)) => {
+                let trimmed = action_src.trim();
+                if trimmed.is_empty() {
+                    Ok(Expr::Literal(Value::Null))
+                } else {
+                    Expr::parse(trimmed).map_err(|err| {
+                        TemplateError::at(
+                            pos,
+                            format!("action prop '{prop_name}' tidak valid ('{trimmed}'): {err}"),
+                        )
+                    })
+                }
+            }
+            Expr::Literal(Value::Null) => Ok(Expr::Literal(Value::Null)),
+            other => Ok(other.clone()),
+        };
+    }
+    Ok(expr.substitute(props))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn expand_one(
     node: &TemplateNode,
     registry: &ComponentRegistry,
     props: &HashMap<String, Expr>,
-    slot_children: Option<&[TemplateNode]>,
+    slot_set: Option<&SlotSet>,
     comp_depth: usize,
     tag_depth: usize,
     active_stack: &mut Vec<String>,
@@ -397,16 +699,21 @@ fn expand_one(
             });
             Ok(())
         }
-        TemplateNode::Slot { pos, .. } => {
-            if let Some(children) = slot_children {
-                out.extend(children.iter().cloned());
-                Ok(())
-            } else {
-                Err(TemplateError::at(
+        TemplateNode::Slot { name, pos } => {
+            let Some(slots) = slot_set else {
+                return Err(TemplateError::at(
                     pos,
                     "<slot /> hanya boleh dipakai di dalam <component>",
-                ))
+                ));
+            };
+            if let Some(slot_name) = name {
+                if let Some(named_children) = slots.named.get(slot_name) {
+                    out.extend(named_children.iter().cloned());
+                }
+            } else {
+                out.extend(slots.default.iter().cloned());
             }
+            Ok(())
         }
         TemplateNode::If {
             test,
@@ -419,7 +726,7 @@ fn expand_one(
                     ch,
                     registry,
                     props,
-                    slot_children,
+                    slot_set,
                     comp_depth,
                     tag_depth + 1,
                     active_stack,
@@ -448,7 +755,7 @@ fn expand_one(
                     ch,
                     registry,
                     &child_props,
-                    slot_children,
+                    slot_set,
                     comp_depth,
                     tag_depth + 1,
                     active_stack,
@@ -480,7 +787,7 @@ fn expand_one(
                     ch,
                     registry,
                     &child_props,
-                    slot_children,
+                    slot_set,
                     comp_depth,
                     tag_depth + 1,
                     active_stack,
@@ -527,27 +834,59 @@ fn expand_one(
                     ));
                 };
 
-                let mut caller_slot = Vec::with_capacity(el.children.len());
+                let mut caller_expanded = Vec::with_capacity(el.children.len());
                 for ch in &el.children {
                     expand_one(
                         ch,
                         registry,
                         props,
-                        slot_children,
+                        slot_set,
                         comp_depth,
                         tag_depth + 1,
                         active_stack,
-                        &mut caller_slot,
+                        &mut caller_expanded,
                     )?;
                 }
 
+                let mut declared_slots = HashSet::new();
+                collect_declared_slot_names(&def.body, &mut declared_slots);
+                let mut caller_slots = SlotSet::default();
+                for mut ch in caller_expanded {
+                    let matched_name = match &ch {
+                        TemplateNode::Element(cel) => cel
+                            .slot_attr
+                            .as_deref()
+                            .filter(|s| declared_slots.contains(*s))
+                            .map(str::to_owned),
+                        _ => None,
+                    };
+                    if let Some(sname) = matched_name {
+                        if let TemplateNode::Element(ref mut cel) = ch {
+                            cel.slot_attr = None;
+                        }
+                        caller_slots.named.entry(sname).or_default().push(ch);
+                    } else {
+                        caller_slots.default.push(ch);
+                    }
+                }
+
+                let declared_props: HashSet<&str> =
+                    def.props.iter().map(|p| p.name.as_str()).collect();
                 let mut next_props: HashMap<String, Expr> = HashMap::new();
                 for p in &def.props {
                     next_props.insert(p.name.clone(), p.default.clone());
                 }
+                let mut forwarded_attrs: Vec<(String, AttrValue)> = Vec::new();
                 for (attr_name, attr_val) in &el.attrs {
                     let sub_val = attr_val.substitute(props);
-                    next_props.insert(attr_name.clone(), sub_val.to_prop_expr());
+                    let is_declared = declared_props.contains(attr_name.as_str());
+                    let is_universal = UNIVERSAL_ATTRS.contains(&attr_name.as_str());
+                    if is_declared || !is_universal {
+                        next_props.insert(attr_name.clone(), sub_val.to_prop_expr());
+                    }
+                    if is_universal && (!is_declared || attr_name == "class") {
+                        forwarded_attrs.push((attr_name.clone(), sub_val));
+                    }
                 }
 
                 active_stack.push(el.tag.clone());
@@ -558,7 +897,7 @@ fn expand_one(
                         body_node,
                         registry,
                         &next_props,
-                        Some(&caller_slot),
+                        Some(&caller_slots),
                         comp_depth + 1,
                         tag_depth + 1,
                         active_stack,
@@ -571,7 +910,37 @@ fn expand_one(
                 active_stack.pop();
                 expand_res?;
 
-                if let Some(TemplateNode::Element(root_el)) = out.get_mut(start_idx) {
+                if let Some(root_el) = out[start_idx..].iter_mut().find_map(|n| match n {
+                    TemplateNode::Element(e) => Some(e),
+                    _ => None,
+                }) {
+                    // Merge `class` and `style`, and forward/override remaining `UniversalAttrs`.
+                    for (attr_name, caller_val) in forwarded_attrs {
+                        if attr_name == "class" {
+                            if let Some((_, existing)) =
+                                root_el.attrs.iter_mut().find(|(k, _)| k == "class")
+                            {
+                                *existing = merge_class_attr(existing, &caller_val);
+                            } else {
+                                root_el.attrs.push((attr_name, caller_val));
+                            }
+                        } else if attr_name == "style" {
+                            if let Some((_, existing)) =
+                                root_el.attrs.iter_mut().find(|(k, _)| k == "style")
+                            {
+                                *existing = merge_style_attr(existing, &caller_val);
+                            } else {
+                                root_el.attrs.push((attr_name, caller_val));
+                            }
+                        } else if let Some((_, existing)) =
+                            root_el.attrs.iter_mut().find(|(k, _)| k == &attr_name)
+                        {
+                            *existing = caller_val;
+                        } else {
+                            root_el.attrs.push((attr_name, caller_val));
+                        }
+                    }
+
                     if let Some(ref caller_if) = el.if_expr {
                         let sub_if = caller_if.substitute(props);
                         root_el.if_expr = match root_el.if_expr.take() {
@@ -610,7 +979,7 @@ fn expand_one(
                         ch,
                         registry,
                         props,
-                        slot_children,
+                        slot_set,
                         comp_depth,
                         tag_depth + 1,
                         active_stack,
@@ -628,11 +997,10 @@ fn expand_one(
                     .iter()
                     .map(|(k, e)| (k.clone(), e.substitute(props)))
                     .collect();
-                let events = el
-                    .events
-                    .iter()
-                    .map(|(k, e)| (k.clone(), e.substitute(props)))
-                    .collect();
+                let mut events = Vec::with_capacity(el.events.len());
+                for (k, e) in &el.events {
+                    events.push((k.clone(), substitute_event_expr(e, props, &el.pos)?));
+                }
                 let if_expr = el.if_expr.as_ref().map(|e| e.substitute(props));
 
                 out.push(TemplateNode::Element(ElementNode {
@@ -669,12 +1037,105 @@ fn node_pos(doc: &roxmltree::Document<'_>, node: roxmltree::Node<'_, '_>, file: 
     SourcePos::new(file, (p.row as usize).saturating_sub(1).max(1), p.col as usize)
 }
 
+fn merge_class_attr(base: &AttrValue, extra: &AttrValue) -> AttrValue {
+    match (base, extra) {
+        (AttrValue::Static(a), AttrValue::Static(b)) => {
+            let mut tokens: Vec<&str> = Vec::new();
+            for tok in a.split_whitespace().chain(b.split_whitespace()) {
+                if !tokens.contains(&tok) {
+                    tokens.push(tok);
+                }
+            }
+            AttrValue::Static(tokens.join(" "))
+        }
+        _ => merge_attr_with_separator(base, extra, " "),
+    }
+}
+
+fn merge_style_attr(base: &AttrValue, extra: &AttrValue) -> AttrValue {
+    match (base, extra) {
+        (AttrValue::Static(a), AttrValue::Static(b)) => {
+            let ta = a.trim().trim_end_matches(';').trim();
+            let tb = b.trim().trim_end_matches(';').trim();
+            match (ta.is_empty(), tb.is_empty()) {
+                (true, true) => AttrValue::Static(String::new()),
+                (false, true) => AttrValue::Static(ta.to_owned()),
+                (true, false) => AttrValue::Static(tb.to_owned()),
+                (false, false) => AttrValue::Static(format!("{ta}; {tb}")),
+            }
+        }
+        _ => merge_attr_with_separator(base, extra, "; "),
+    }
+}
+
+fn merge_attr_with_separator(base: &AttrValue, extra: &AttrValue, sep: &str) -> AttrValue {
+    let mut segments = Vec::new();
+    match base {
+        AttrValue::Static(s) if !s.trim().is_empty() => {
+            segments.push(TemplateSegment::Literal(
+                s.trim().trim_end_matches(';').trim().to_owned(),
+            ));
+        }
+        AttrValue::Template(t) => segments.extend(t.segments.clone()),
+        _ => {}
+    }
+    let extra_has_content = match extra {
+        AttrValue::Static(s) => !s.trim().is_empty(),
+        AttrValue::Template(t) => !t.segments.is_empty(),
+    };
+    if !segments.is_empty() && extra_has_content {
+        segments.push(TemplateSegment::Literal(sep.to_owned()));
+    }
+    match extra {
+        AttrValue::Static(s) if !s.trim().is_empty() => {
+            segments.push(TemplateSegment::Literal(
+                s.trim().trim_end_matches(';').trim().to_owned(),
+            ));
+        }
+        AttrValue::Template(t) => segments.extend(t.segments.clone()),
+        _ => {}
+    }
+    AttrValue::Template(TemplateString { segments })
+}
+
+fn warn_unknown_structural_attrs(
+    node: roxmltree::Node<'_, '_>,
+    tag: &str,
+    pos: &SourcePos,
+    warnings: &mut Vec<String>,
+) {
+    let Some(allowed) = known_attrs_for_structural_tag(tag) else {
+        return;
+    };
+    for attr in node.attributes() {
+        if attr.namespace().is_some() {
+            continue;
+        }
+        let name = attr.name();
+        if tag == "list" && UNIVERSAL_ATTRS.contains(&name) {
+            continue;
+        }
+        if !allowed.contains(&name) {
+            let mut candidates: Vec<&str> = allowed.to_vec();
+            if tag == "list" {
+                candidates.extend_from_slice(UNIVERSAL_ATTRS);
+            }
+            let hint = attr_hint_message(name, &candidates);
+            warnings.push(format!(
+                "[XML001] {pos}: atribut '{name}' tidak dikenal pada <{tag}>{hint}"
+            ));
+        }
+    }
+}
+
 fn parse_component(
     doc: &roxmltree::Document<'_>,
     node: roxmltree::Node<'_, '_>,
     file: &str,
+    warnings: &mut Vec<String>,
 ) -> Result<ComponentDef, TemplateError> {
     let pos = node_pos(doc, node, file);
+    warn_unknown_structural_attrs(node, "component", &pos, warnings);
     let name = node
         .attribute("name")
         .map(str::trim)
@@ -697,7 +1158,7 @@ fn parse_component(
     let mut body = Vec::new();
     for ch in node.children() {
         if ch.is_element() {
-            body.push(parse_node(doc, ch, file, 1)?);
+            body.push(parse_node(doc, ch, file, 1, warnings)?);
         }
     }
 
@@ -799,6 +1260,7 @@ fn parse_node(
     node: roxmltree::Node<'_, '_>,
     file: &str,
     depth: usize,
+    warnings: &mut Vec<String>,
 ) -> Result<TemplateNode, TemplateError> {
     let pos = node_pos(doc, node, file);
     if depth > MAX_TAG_DEPTH {
@@ -811,6 +1273,7 @@ fn parse_node(
 
     match tag {
         "if" => {
+            warn_unknown_structural_attrs(node, "if", &pos, warnings);
             let test_raw = node
                 .attribute("test")
                 .map(str::trim)
@@ -822,7 +1285,7 @@ fn parse_node(
             let mut children = Vec::new();
             for ch in node.children() {
                 if ch.is_element() {
-                    children.push(parse_node(doc, ch, file, depth + 1)?);
+                    children.push(parse_node(doc, ch, file, depth + 1, warnings)?);
                 }
             }
             Ok(TemplateNode::If {
@@ -832,6 +1295,7 @@ fn parse_node(
             })
         }
         "for" | "list" => {
+            warn_unknown_structural_attrs(node, tag, &pos, warnings);
             let each_raw = node
                 .attribute("each")
                 .map(str::trim)
@@ -873,7 +1337,7 @@ fn parse_node(
             let mut children = Vec::new();
             for ch in node.children() {
                 if ch.is_element() {
-                    children.push(parse_node(doc, ch, file, depth + 1)?);
+                    children.push(parse_node(doc, ch, file, depth + 1, warnings)?);
                 }
             }
             if tag == "list" {
@@ -900,6 +1364,7 @@ fn parse_node(
             }
         }
         "state" => {
+            warn_unknown_structural_attrs(node, "state", &pos, warnings);
             let name = node
                 .attribute("name")
                 .map(str::trim)
@@ -925,6 +1390,7 @@ fn parse_node(
             })
         }
         "bind" => {
+            warn_unknown_structural_attrs(node, "bind", &pos, warnings);
             let key = node
                 .attribute("key")
                 .map(str::trim)
@@ -939,11 +1405,17 @@ fn parse_node(
                 .to_owned();
             Ok(TemplateNode::Bind { key, action, pos })
         }
-        "slot" => Ok(TemplateNode::Slot {
-            name: node.attribute("name").map(str::to_owned),
-            pos,
-        }),
-        "source" => Ok(TemplateNode::Source(parse_source(node, pos)?)),
+        "slot" => {
+            warn_unknown_structural_attrs(node, "slot", &pos, warnings);
+            Ok(TemplateNode::Slot {
+                name: node.attribute("name").map(str::to_owned),
+                pos,
+            })
+        }
+        "source" => {
+            warn_unknown_structural_attrs(node, "source", &pos, warnings);
+            Ok(TemplateNode::Source(parse_source(node, pos)?))
+        }
         "component" => Err(TemplateError::at(
             &pos,
             "<component> hanya boleh berada di level atas file XML",
@@ -969,7 +1441,12 @@ fn parse_node(
                         class_bindings.push((name.to_owned(), expr));
                     }
                     Some(NS_ON) => {
-                        let expr = Expr::parse(val.trim()).map_err(|err| {
+                        let raw = val.trim();
+                        let inner = raw
+                            .strip_prefix("{{")
+                            .and_then(|s| s.strip_suffix("}}"))
+                            .map_or(raw, str::trim);
+                        let expr = Expr::parse(inner).map_err(|err| {
                             TemplateError::at(
                                 &pos,
                                 format!("ekspresi on:{name} tidak valid: {err}"),
@@ -1005,7 +1482,7 @@ fn parse_node(
             let mut children = Vec::new();
             for ch in node.children() {
                 if ch.is_element() {
-                    children.push(parse_node(doc, ch, file, depth + 1)?);
+                    children.push(parse_node(doc, ch, file, depth + 1, warnings)?);
                 }
             }
 
@@ -1410,6 +1887,183 @@ mod tests {
         assert!(matches!(
             sources[1].kind,
             SourceKind::Exec { interval_ms: 2_000, allow_high_freq: true, .. }
+        ));
+    }
+
+    #[test]
+    fn merges_class_style_and_forwards_universal_attrs_on_components() {
+        let comp_xml = r#"
+<component name="Card" props="title=''">
+  <box orientation="vertical" class="bento-card base-pad" style="border-radius: 10px;" hexpand="false" width="120">
+    <label text="{{ title }}" />
+    <slot />
+  </box>
+</component>
+"#;
+        let use_xml = r#"
+<window name="w">
+  <Card title="Hello"
+        class="mt-2 accent-sky base-pad"
+        style="background-color: @bg_elevated; padding: 8px;"
+        hexpand="true"
+        width="320"
+        halign="center"
+        tooltip="Card tip"
+        class:active="true"
+        on:click="overlay.close()">
+    <label text="Body" />
+  </Card>
+</window>
+"#;
+        let comp_pf = parse_file("Card.xml", comp_xml).unwrap();
+        let mut reg = ComponentRegistry::new();
+        for c in comp_pf.components {
+            reg.register(c);
+        }
+        let use_pf = parse_file("use.xml", use_xml).unwrap();
+        let expanded = expand_nodes(&use_pf.nodes, &reg).unwrap();
+        let TemplateNode::Element(win) = &expanded[0] else {
+            panic!("expected window");
+        };
+        let TemplateNode::Element(card_root) = &win.children[0] else {
+            panic!("expected expanded box");
+        };
+        assert_eq!(card_root.tag, "box");
+        assert_eq!(
+            card_root.static_attr("class"),
+            Some("bento-card base-pad mt-2 accent-sky")
+        );
+        assert_eq!(
+            card_root.static_attr("style"),
+            Some("border-radius: 10px; background-color: @bg_elevated; padding: 8px")
+        );
+        assert_eq!(card_root.static_attr("hexpand"), Some("true"));
+        assert_eq!(card_root.static_attr("width"), Some("320"));
+        assert_eq!(card_root.static_attr("halign"), Some("center"));
+        assert_eq!(card_root.static_attr("tooltip"), Some("Card tip"));
+        assert_eq!(card_root.class_bindings.len(), 1);
+        assert_eq!(card_root.events.len(), 1);
+    }
+
+    #[test]
+    fn xml001_flags_unknown_attrs_with_suggestions_and_allows_stack_child_name() {
+        let comp_xml = r#"<component name="MyCard" props="title=''"><box><label text="{{ title }}" /></box></component>"#;
+        let comp_pf = parse_file("MyCard.xml", comp_xml).unwrap();
+        let mut reg = ComponentRegistry::new();
+        for c in comp_pf.components {
+            reg.register(c);
+        }
+
+        let xml = r#"
+<window name="w">
+  <box padding="12" align-items="center" widht="100">
+    <label text="ok" style="gap: 8px; padding: 4px;" />
+    <MyCard title="Hi" unknown-prop="x" class="extra" hexpand="true" />
+    <stack active="'a'">
+      <box name="a"><label text="tab a" /></box>
+    </stack>
+  </box>
+</window>
+"#;
+        let pf = parse_file("bad.xml", xml).unwrap();
+        let warns = audit_xml_unknown_attrs(&pf.nodes, Some(&reg));
+        assert!(
+            warns.iter().any(|w| w.contains("[XML001]") && w.contains("bad.xml:3:") && w.contains("'padding'")),
+            "{warns:?}"
+        );
+        assert!(
+            warns.iter().any(|w| w.contains("[XML001]") && w.contains("'align-items'") && w.contains("halign")),
+            "{warns:?}"
+        );
+        assert!(
+            warns.iter().any(|w| w.contains("[XML001]") && w.contains("'widht'") && w.contains("'width'")),
+            "{warns:?}"
+        );
+        assert!(
+            warns.iter().any(|w| w.contains("[XML001]") && w.contains("'unknown-prop'") && w.contains("<MyCard>")),
+            "{warns:?}"
+        );
+        assert!(
+            warns.iter().any(|w| w.contains("[CSS001]") && w.contains("'gap'")),
+            "{warns:?}"
+        );
+        // `name` on direct child of <stack> and forwarded `class`/`hexpand` on <MyCard> must NOT warn.
+        assert!(!warns.iter().any(|w| w.contains("'name'")), "{warns:?}");
+        assert!(!warns.iter().any(|w| w.contains("'class'")), "{warns:?}");
+        assert!(!warns.iter().any(|w| w.contains("'hexpand'")), "{warns:?}");
+    }
+
+    #[test]
+    fn expands_named_slots_and_action_props_in_components() {
+        let comp_xml = r#"
+<component name="ActionDialog" props="title, on_action=''">
+  <box orientation="vertical" gap="8">
+    <box class="dlg-head">
+      <slot name="header" />
+    </box>
+    <slot />
+    <box class="dlg-foot">
+      <slot name="footer" />
+      <button on:click="{{ on_action }}">
+        <label text="{{ title }}" />
+      </button>
+    </box>
+  </box>
+</component>
+"#;
+        let use_xml = r#"
+<window name="w">
+  <ActionDialog title="Confirm" on_action="overlay.close()">
+    <label slot="header" text="Header!" />
+    <label text="Body!" />
+    <label slot="footer" text="Footer!" />
+  </ActionDialog>
+</window>
+"#;
+        let comp_pf = parse_file("ActionDialog.xml", comp_xml).unwrap();
+        let mut reg = ComponentRegistry::new();
+        for c in comp_pf.components {
+            reg.register(c);
+        }
+        let use_pf = parse_file("use.xml", use_xml).unwrap();
+        let expanded = expand_nodes(&use_pf.nodes, &reg).unwrap();
+
+        let TemplateNode::Element(win) = &expanded[0] else {
+            panic!("expected window");
+        };
+        let TemplateNode::Element(root_box) = &win.children[0] else {
+            panic!("expected root box");
+        };
+        let TemplateNode::Element(head_box) = &root_box.children[0] else {
+            panic!("expected header box");
+        };
+        let TemplateNode::Element(head_lbl) = &head_box.children[0] else {
+            panic!("expected header label");
+        };
+        assert_eq!(head_lbl.static_attr("text"), Some("Header!"));
+        assert!(head_lbl.slot_attr.is_none());
+
+        let TemplateNode::Element(body_lbl) = &root_box.children[1] else {
+            panic!("expected default slot label");
+        };
+        assert_eq!(body_lbl.static_attr("text"), Some("Body!"));
+
+        let TemplateNode::Element(foot_box) = &root_box.children[2] else {
+            panic!("expected footer box");
+        };
+        let TemplateNode::Element(foot_lbl) = &foot_box.children[0] else {
+            panic!("expected footer label");
+        };
+        assert_eq!(foot_lbl.static_attr("text"), Some("Footer!"));
+
+        let TemplateNode::Element(btn) = &foot_box.children[1] else {
+            panic!("expected action button");
+        };
+        assert_eq!(btn.events.len(), 1);
+        assert_eq!(btn.events[0].0, "click");
+        assert!(matches!(
+            &btn.events[0].1,
+            Expr::Call { name, .. } if name == "overlay.close"
         ));
     }
 }

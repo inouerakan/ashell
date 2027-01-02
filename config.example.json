@@ -21,5 +21,6 @@
   "fetch_remote_album_art": true,
   "source_max_active": 32,
   "image_max_cache_px": 512,
-  "safe_mode_on_boot_error": true
+  "safe_mode_on_boot_error": true,
+  "css_reset": true
 }

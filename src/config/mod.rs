@@ -88,6 +88,7 @@ pub const KNOWN_CONFIG_KEYS: &[&str] = &[
     "source_max_active",
     "image_max_cache_px",
     "safe_mode_on_boot_error",
+    "css_reset",
 ];
 
 /// Legacy v0.3–v0.5 top-level visual/nested keys recognized for gentle migration.
@@ -369,6 +370,8 @@ pub struct Config {
     pub image_max_cache_px: i32,
     #[serde(default = "default_true")]
     pub safe_mode_on_boot_error: bool,
+    #[serde(default = "default_true")]
+    pub css_reset: bool,
 
     // Temporary compatibility view for the pre-Tahap-4 native Rust UI (excluded from JSON dump).
     #[serde(skip)]
@@ -424,6 +427,7 @@ impl Default for Config {
             source_max_active: default_source_max_active(),
             image_max_cache_px: default_image_max_cache_px(),
             safe_mode_on_boot_error: true,
+            css_reset: true,
             has_legacy_visual_blocks: false,
             preset: PresetSelectionConfig::default(),
             typography: TypographyConfig::default(),
@@ -1066,7 +1070,7 @@ impl Config {
     }
 }
 
-fn suggest_closest_key<'a>(input: &str, candidates: &[&'a str]) -> Option<&'a str> {
+pub(crate) fn suggest_closest_key<'a>(input: &str, candidates: &[&'a str]) -> Option<&'a str> {
     let input_lc = input.to_ascii_lowercase();
     let max_dist = (input_lc.len() / 3).clamp(2, 4);
     let mut best: Option<(&'a str, usize)> = None;
@@ -1079,7 +1083,7 @@ fn suggest_closest_key<'a>(input: &str, candidates: &[&'a str]) -> Option<&'a st
     best.map(|(k, _)| k)
 }
 
-fn levenshtein(a: &str, b: &str) -> usize {
+pub(crate) fn levenshtein(a: &str, b: &str) -> usize {
     let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
     if a.is_empty() {
@@ -1388,6 +1392,11 @@ mod tests {
         let report = Config::parse_with_warnings(raw).unwrap();
         assert!(report.warnings.is_empty());
         assert!(!report.has_legacy_blocks);
+        assert!(report.config.css_reset);
+
+        let disabled = Config::parse_with_warnings(r#"{"css_reset": false}"#).unwrap();
+        assert!(!disabled.config.css_reset);
+        assert!(disabled.warnings.is_empty());
     }
 
     #[test]

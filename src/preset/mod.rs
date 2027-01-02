@@ -1,4 +1,5 @@
 pub mod builtin;
+pub mod lint;
 pub mod trust;
 
 use std::env;
@@ -523,13 +524,15 @@ pub fn load_preset_from(
         manifest.style.as_str()
     };
     let style_path = preset_dir.join(style_rel);
-    let style_css = if style_path.is_file() {
-        let bundle = crate::ui::css::resolve_css_imports(&style_path);
-        errors.extend(bundle.errors);
-        Some(bundle.css)
-    } else {
-        None
-    };
+        let style_css = if style_path.is_file() {
+            let bundle = crate::ui::css::resolve_css_imports(&style_path);
+            let lint = lint::lint_css_bundle(&bundle);
+            errors.extend(bundle.errors);
+            errors.extend(lint.errors);
+            Some(bundle.css)
+        } else {
+            None
+        };
 
     // 4. Validate preset `shaders/*.glsl`.
     let shaders_dir = preset_dir.join("shaders");
@@ -797,8 +800,8 @@ pub fn validate_target(path: Option<&Path>) -> ValidationReport {
                     report
                         .warnings
                         .extend(audit_bundle_perf_warnings(&loaded.bundle, cfg.image_max_cache_px));
-                    if let Some(sdir) = loaded.shader_dir {
-                        let glsls = collect_files_with_ext(&sdir, "glsl");
+                    if let Some(ref sdir) = loaded.shader_dir {
+                        let glsls = collect_files_with_ext(sdir, "glsl");
                         report.shaders = glsls.len();
                         report.checked_files += glsls.len();
                         for g in glsls {
@@ -808,6 +811,22 @@ pub fn validate_target(path: Option<&Path>) -> ValidationReport {
                                     .extend(audit_glsl_perf_warnings(&g.display().to_string(), &src));
                             }
                         }
+                    }
+                    // Run CSS001–CSS003 on active style.css (including @import colors.css).
+                    if let Some(ref root_dir) = loaded.root_dir {
+                        let style_path = root_dir.join(if loaded.manifest.style.trim().is_empty() {
+                            "style.css"
+                        } else {
+                            loaded.manifest.style.as_str()
+                        });
+                        if style_path.is_file() {
+                            let css_bundle = crate::ui::css::resolve_css_imports(&style_path);
+                            let css_lint = lint::lint_css_bundle(&css_bundle);
+                            report.warnings.extend(css_lint.warnings);
+                            report.errors.extend(css_lint.errors);
+                        }
+                        // Run XML001 + inline style CSS001 on raw XML files (pre-expansion).
+                        collect_xml_lint_warnings(root_dir, &mut report);
                     }
                 }
                 Err(errs) => {
@@ -843,6 +862,20 @@ fn validate_single_file(path: &Path) -> ValidationReport {
                 Ok(pf) => {
                     report.components = pf.components.len();
                     report.widgets = usize::from(!pf.nodes.is_empty());
+                    report.warnings.extend(pf.warnings);
+                    let mut reg = crate::engine::template::ComponentRegistry::new();
+                    for comp in &pf.components {
+                        reg.register(comp.clone());
+                    }
+                    let reg_opt = (!reg.is_empty()).then_some(&reg);
+                    report.warnings.extend(
+                        crate::engine::template::audit_xml_unknown_attrs(&pf.nodes, reg_opt),
+                    );
+                    for comp in &pf.components {
+                        report.warnings.extend(
+                            crate::engine::template::audit_xml_unknown_attrs(&comp.body, reg_opt),
+                        );
+                    }
                     let mut sources = Vec::new();
                     for n in &pf.nodes {
                         if let crate::engine::template::TemplateNode::Source(s) = n {
@@ -887,7 +920,10 @@ fn validate_single_file(path: &Path) -> ValidationReport {
         },
         "css" => {
             let bundle = crate::ui::css::resolve_css_imports(path);
+            let css_lint = lint::lint_css_bundle(&bundle);
             report.errors.extend(bundle.errors);
+            report.errors.extend(css_lint.errors);
+            report.warnings.extend(css_lint.warnings);
         }
         "glsl" => {
             report.shaders = 1;
@@ -932,6 +968,18 @@ fn validate_directory(dir: &Path) -> ValidationReport {
                     loaded.bundle.service_plan.namespaces.into_iter().collect();
                 ns.sort();
                 report.namespaces = ns;
+                let style_path = dir.join(if loaded.manifest.style.trim().is_empty() {
+                    "style.css"
+                } else {
+                    loaded.manifest.style.as_str()
+                });
+                if style_path.is_file() {
+                    let css_bundle = crate::ui::css::resolve_css_imports(&style_path);
+                    let css_lint = lint::lint_css_bundle(&css_bundle);
+                    report.warnings.extend(css_lint.warnings);
+                    report.errors.extend(css_lint.errors);
+                }
+                collect_xml_lint_warnings(dir, &mut report);
             }
             Err(errs) => report.errors = errs,
         }
@@ -951,6 +999,41 @@ fn validate_directory(dir: &Path) -> ValidationReport {
         }
     }
     report
+}
+
+fn collect_xml_lint_warnings(root_dir: &Path, report: &mut ValidationReport) {
+    let mut reg = crate::engine::template::ComponentRegistry::new();
+    let mut parsed_files = Vec::new();
+    for sub in ["components", "widgets"] {
+        let dir = root_dir.join(sub);
+        for xml in collect_files_with_ext(&dir, "xml") {
+            let label = xml.display().to_string();
+            if let Ok(src) = fs::read_to_string(&xml)
+                && let Ok(pf) = parse_file(&label, &src)
+            {
+                for comp in &pf.components {
+                    reg.register(comp.clone());
+                }
+                parsed_files.push(pf);
+            }
+        }
+    }
+    let reg_opt = (!reg.is_empty()).then_some(&reg);
+    for pf in &parsed_files {
+        report.warnings.extend(pf.warnings.iter().cloned());
+        for comp in &pf.components {
+            report
+                .warnings
+                .extend(crate::engine::template::audit_xml_unknown_attrs(
+                    &comp.body, reg_opt,
+                ));
+        }
+        report
+            .warnings
+            .extend(crate::engine::template::audit_xml_unknown_attrs(
+                &pf.nodes, reg_opt,
+            ));
+    }
 }
 
 /// Validates CSS brace/comment/quote balance offline without requiring a Wayland display.

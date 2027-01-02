@@ -5,7 +5,7 @@
 **A lightweight, native Wayland desktop shell built for [Niri](https://github.com/YaLTeR/niri).**
 
 <p>
-  <a href="https://github.com/inouerakan/shellie/releases"><img alt="Release" src="https://img.shields.io/badge/release-v0.6.2-2F5E70?style=flat-square&labelColor=32353A" /></a>
+  <a href="https://github.com/inouerakan/shellie/releases"><img alt="Release" src="https://img.shields.io/badge/release-v0.7.5-2F5E70?style=flat-square&labelColor=32353A" /></a>
   <img alt="Template v0.6" src="https://img.shields.io/badge/template-v0.6%20Cold%20Start-B3D7E4?style=flat-square&labelColor=32353A" />
   <img alt="Rust and GTK4" src="https://img.shields.io/badge/Rust-GTK4%204.12-E5DA8A?style=flat-square&labelColor=32353A" />
   <img alt="Wayland Niri" src="https://img.shields.io/badge/Wayland-Niri-C2D6AE?style=flat-square&labelColor=32353A" />
@@ -78,12 +78,22 @@ Every backend stays **event-driven**—reading Niri IPC, `nmcli monitor`, `pactl
 
 ## Thin `config.json`
 
-`config.json` is strictly behavior-only (**21 keys** in [`docs/v0.6/template/config.json`](docs/v0.6/template/config.json)), with automatic range clamping, non-fatal unknown-key typo hints, and gentle migration notices if legacy keys are detected:
+`config.json` is strictly behavior-only (**22 keys** including optional `css_reset` in [`config.example.json`](config.example.json)), with automatic range clamping, non-fatal unknown-key typo hints, and gentle migration notices if legacy keys are detected:
 
 - **System & utilities:** `lock_command`, `wallpaper_dir`, `wallpaper_excluded_folders`, `awww_transition_{type,fps,duration}`
 - **History & media:** `clipboard_max_entries`, `clipboard_ignore_passwords`, `notification_max_history`, `notification_default_timeout_ms`, `fetch_remote_album_art`
 - **Controls:** `audio_max_volume_percent`, `audio_step_percent`, `brightness_step_percent`
-- **Motion & safety:** `reduce_motion`, `animation_speed_multiplier`, `power_saver_lite_anim`, `source_max_active`, `image_max_cache_px`, `safe_mode_on_boot_error`
+- **Motion, styling & safety:** `reduce_motion`, `animation_speed_multiplier`, `power_saver_lite_anim`, `source_max_active`, `image_max_cache_px`, `safe_mode_on_boot_error`, `css_reset`
+
+---
+
+## Declarative Layout & Styling (`v0.7.0`–`v0.7.5`)
+
+- **Charts & reactive motion:** native Cairo `<linechart>` (`series`, `series2`, `min`/`max`, `smooth`, `fill`, `dots`, `ref-lines`, `stroke-width`), reactive interruptible spring auto-scroll on `<scroll>` (`scroll-to`, `scroll-align`, `scroll-spring`, `scroll-smooth`), `source.refresh('<name>')`, and `ms`/`s`/`m`/`h` durations on `<source>`.
+- **Layout freedom:** `LayoutBin` size constraints (`min-*`, `max-*`, `fixed-*`) on any widget, Flexbox-style `<box>` shorthands (`gap`, `pad*`, `justify`, `align`), `<spacer />`, `<flowbox>`, and button-attached `<popover>`.
+- **Component composition:** automatic `class` / `style` merging and `UniversalAttrs` forwarding onto component roots, named slots (`<slot name="header" />` / `<slot name="footer" />`), action props (`on:click="{{ on_action }}"`), and collection pipes (`| slice`, `| first`, `| last`, `| join`).
+- **Styling consistency & diagnostics:** optional baseline reset (`css_reset`, default `true`) at `STYLE_PROVIDER_PRIORITY_APPLICATION - 1`, centralized single-provider inline `style="..."` hashing (ref-counted, zero leaks), `file:line:col` GTK CSS parsing errors across `@import`, and `CSS001`–`CSS003` / `XML001` checks in `shellie validate`.
+- **Optional example packs:** [`examples/weather/`](examples/weather/) (Open-Meteo + AQI) and [`examples/sysmon-v2/`](examples/sysmon-v2/) (CPU/RAM history charts).
 
 ---
 
@@ -201,8 +211,9 @@ shellie reload
 shellie config dump
 shellie template diff [file]
 shellie template reset [file]       # creates .bak; omits colors.css unless explicitly named
-shellie validate [path]             # checks XML, expressions, CSS, GLSL, PERF001..006 & SEC001
-shellie inspect [--watch|--perf]    # --perf splits window_subs (shell/widgets) and internal_subs
+shellie validate [path]                 # checks XML, expressions, CSS001..003, XML001, GLSL, PERF001..006 & SEC001
+shellie inspect [--watch|--perf]        # --perf splits window_subs (shell/widgets) and internal_subs
+shellie inspect --tree [window]         # dumps mounted widget tree, classes, alloc, and LayoutBin constraints
 shellie eval <expr>
 shellie dispatch <action-expr>
 
