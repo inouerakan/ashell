@@ -59,10 +59,65 @@ struct WindowPerfTracker {
     subs_count: Cell<usize>,
 }
 
+enum StyleLeaseEntry {
+    Static(crate::ui::css::InlineStyleLease),
+    Dynamic(Rc<RefCell<Option<crate::ui::css::InlineStyleLease>>>),
+    Popover(gtk4::Popover),
+}
+
+/// Shared bag tracking inline `style="..."` leases and attached `<popover>` instances so
+/// every CSS rule and popover parent link is cleaned up deterministically on reload/unmount/drop.
+#[derive(Clone, Default)]
+struct StyleLeaseBag(Rc<RefCell<Vec<StyleLeaseEntry>>>);
+
+impl StyleLeaseBag {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn push_static(&self, lease: crate::ui::css::InlineStyleLease) {
+        self.0.borrow_mut().push(StyleLeaseEntry::Static(lease));
+    }
+
+    fn push_dynamic(&self, slot: Rc<RefCell<Option<crate::ui::css::InlineStyleLease>>>) {
+        self.0.borrow_mut().push(StyleLeaseEntry::Dynamic(slot));
+    }
+
+    fn push_popover(&self, popover: gtk4::Popover) {
+        self.0.borrow_mut().push(StyleLeaseEntry::Popover(popover));
+    }
+
+    fn clear(&self) {
+        for entry in self.0.borrow_mut().drain(..) {
+            match entry {
+                StyleLeaseEntry::Static(_) => {}
+                StyleLeaseEntry::Dynamic(slot) => {
+                    drop(slot.borrow_mut().take());
+                }
+                StyleLeaseEntry::Popover(pop) => {
+                    if pop.parent().is_some() {
+                        pop.unparent();
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct OwnedStyleLeaseBag(StyleLeaseBag);
+
+impl Drop for OwnedStyleLeaseBag {
+    fn drop(&mut self) {
+        self.0.clear();
+    }
+}
+
 struct WindowInstance {
     window: gtk4::ApplicationWindow,
     window_subs: SubscriptionGroup,
     child_subs: Rc<RefCell<Option<SubscriptionGroup>>>,
+    window_style_leases: StyleLeaseBag,
+    child_style_leases: Rc<RefCell<Option<StyleLeaseBag>>>,
     local_state: LocalStateStore,
     tracker: Rc<WindowPerfTracker>,
     is_bar: bool,
@@ -72,6 +127,10 @@ struct WindowInstance {
 impl WindowInstance {
     fn teardown(mut self, bus: &StateBus) {
         self.local_state.clear_listeners();
+        if let Some(leases) = self.child_style_leases.borrow_mut().take() {
+            leases.clear();
+        }
+        self.window_style_leases.clear();
         drop(self.child_subs.borrow_mut().take());
         self.window_subs.clear();
         self.tracker.mounted.set(false);
@@ -161,6 +220,61 @@ impl CompiledRuntime {
         list
     }
 
+    /// Walks mounted GTK4 widget trees on demand for `shellie inspect --tree [window]`.
+    /// Zero runtime overhead when not invoked.
+    pub fn tree_report(&self, filter_window: Option<&str>) -> String {
+        let filter = filter_window.map(str::trim).filter(|s| !s.is_empty());
+        let guard = self.inner.borrow();
+        let mut keys: Vec<&(usize, String)> = guard.instances.keys().collect();
+        keys.sort_by(|a, b| {
+            let ia = &guard.instances[*a];
+            let ib = &guard.instances[*b];
+            ia.tracker
+                .name
+                .cmp(&ib.tracker.name)
+                .then_with(|| ia.output.cmp(&ib.output))
+        });
+
+        let mut out = String::new();
+        let mut matched = 0usize;
+        for key in keys {
+            let inst = &guard.instances[key];
+            if let Some(target) = filter
+                && inst.tracker.name != target
+            {
+                continue;
+            }
+            matched += 1;
+            let status = if inst.tracker.mounted.get() {
+                "mounted"
+            } else {
+                "unmounted"
+            };
+            let out_lbl = if inst.output.is_empty() {
+                "-"
+            } else {
+                inst.output.as_str()
+            };
+            out.push_str(&format!(
+                "=== {} (output={out_lbl}, {status}) ===\n",
+                inst.tracker.name
+            ));
+            if inst.tracker.mounted.get() {
+                dump_widget_tree(inst.window.upcast_ref(), 0, &mut out);
+            } else {
+                out.push_str("  (unmounted / lazy)\n");
+            }
+        }
+        if matched == 0 {
+            if let Some(target) = filter {
+                out.push_str(&format!("window '{target}' tidak ditemukan\n"));
+            } else {
+                out.push_str("(tidak ada window deklaratif aktif)\n");
+            }
+        }
+        out
+    }
+
     pub fn teardown(&mut self) {
         let (bus, monitors_opt, sig_opt, focus_sub, drained): (
             StateBus,
@@ -201,6 +315,89 @@ fn count_widgets(root: &gtk4::Widget) -> usize {
     count
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WidgetTreeInfo {
+    pub type_name: String,
+    pub id: String,
+    pub classes: Vec<String>,
+    pub width: i32,
+    pub height: i32,
+    pub visible: bool,
+    pub halign: &'static str,
+    pub valign: &'static str,
+    pub hexpand: bool,
+    pub vexpand: bool,
+    pub constraints: String,
+}
+
+pub(crate) fn format_widget_tree_line(info: &WidgetTreeInfo, depth: usize) -> String {
+    let indent = "  ".repeat(depth);
+    let id_part = if !info.id.is_empty() && info.id != info.type_name {
+        format!("#{}", info.id)
+    } else {
+        String::new()
+    };
+    let cls_part = if info.classes.is_empty() {
+        String::new()
+    } else {
+        format!(".{}", info.classes.join("."))
+    };
+    let cons_part = if info.constraints.is_empty() {
+        String::new()
+    } else {
+        format!(" [{}]", info.constraints)
+    };
+    format!(
+        "{indent}{}{id_part}{cls_part} alloc={}x{} vis={} align={}/{} exp={}/{}{cons_part}\n",
+        info.type_name,
+        info.width,
+        info.height,
+        info.visible,
+        info.halign,
+        info.valign,
+        u8::from(info.hexpand),
+        u8::from(info.vexpand),
+    )
+}
+
+fn align_short_name(a: gtk4::Align) -> &'static str {
+    match a {
+        gtk4::Align::Fill => "fill",
+        gtk4::Align::Start => "start",
+        gtk4::Align::Center => "center",
+        gtk4::Align::End => "end",
+        gtk4::Align::Baseline => "base",
+        _ => "fill",
+    }
+}
+
+fn dump_widget_tree(widget: &gtk4::Widget, depth: usize, out: &mut String) {
+    let constraints = if let Some(bin) = widget.downcast_ref::<super::layout_bin::LayoutBin>() {
+        bin.constraints().format_summary()
+    } else {
+        String::new()
+    };
+    let info = WidgetTreeInfo {
+        type_name: widget.type_().name().to_owned(),
+        id: widget.widget_name().to_string(),
+        classes: widget.css_classes().into_iter().map(|c| c.to_string()).collect(),
+        width: widget.width(),
+        height: widget.height(),
+        visible: widget.is_visible(),
+        halign: align_short_name(widget.halign()),
+        valign: align_short_name(widget.valign()),
+        hexpand: widget.hexpands(),
+        vexpand: widget.vexpands(),
+        constraints,
+    };
+    out.push_str(&format_widget_tree_line(&info, depth));
+    let mut child = widget.first_child();
+    while let Some(c) = child {
+        dump_widget_tree(&c, depth + 1, out);
+        child = c.next_sibling();
+    }
+}
+
 impl Drop for CompiledRuntime {
     fn drop(&mut self) {
         self.teardown();
@@ -208,7 +405,7 @@ impl Drop for CompiledRuntime {
 }
 
 #[derive(Clone)]
-struct LocalRowBinding {
+pub(crate) struct LocalRowBinding {
     var_name: String,
     value_cell: Rc<RefCell<Value>>,
 }
@@ -262,15 +459,18 @@ fn find_widget_with_class(root: &gtk4::Widget, class_name: &str) -> Option<gtk4:
 
 type RowUpdaters = Rc<RefCell<Vec<Rc<dyn Fn()>>>>;
 
-struct CompileCtx {
-    bus: StateBus,
+pub(crate) struct CompileCtx {
+    pub(crate) bus: StateBus,
     anim_cfg: AnimationsConfig,
     image_max_cache_px: i32,
     locals: Vec<LocalRowBinding>,
     local_state: Option<LocalStateStore>,
     subs: Rc<RefCell<SubscriptionGroup>>,
+    style_leases: StyleLeaseBag,
     row_updaters: Option<RowUpdaters>,
     indicator_hook: Option<IndicatorHook>,
+    auto_scroll_hook: Option<super::auto_scroll::AutoScrollHook>,
+    parent_orientation: gtk4::Orientation,
 }
 
 impl CompileCtx {
@@ -301,8 +501,11 @@ impl CompileCtx {
             locals,
             local_state: self.local_state.clone(),
             subs,
+            style_leases: self.style_leases.clone(),
             row_updaters: Some(row_updaters),
             indicator_hook: self.indicator_hook.clone(),
+            auto_scroll_hook: self.auto_scroll_hook.clone(),
+            parent_orientation: self.parent_orientation,
         }
     }
 
@@ -314,14 +517,53 @@ impl CompileCtx {
             locals: self.locals.clone(),
             local_state: self.local_state.clone(),
             subs: Rc::clone(&self.subs),
+            style_leases: self.style_leases.clone(),
             row_updaters: self.row_updaters.clone(),
             indicator_hook: Some(hook),
+            auto_scroll_hook: self.auto_scroll_hook.clone(),
+            parent_orientation: self.parent_orientation,
         }
+    }
+
+    fn with_auto_scroll(&self, hook: Option<super::auto_scroll::AutoScrollHook>) -> Self {
+        Self {
+            bus: self.bus.clone(),
+            anim_cfg: self.anim_cfg.clone(),
+            image_max_cache_px: self.image_max_cache_px,
+            locals: self.locals.clone(),
+            local_state: self.local_state.clone(),
+            subs: Rc::clone(&self.subs),
+            style_leases: self.style_leases.clone(),
+            row_updaters: self.row_updaters.clone(),
+            indicator_hook: self.indicator_hook.clone(),
+            auto_scroll_hook: hook,
+            parent_orientation: self.parent_orientation,
+        }
+    }
+
+    fn with_orientation(&self, orientation: gtk4::Orientation) -> Self {
+        Self {
+            bus: self.bus.clone(),
+            anim_cfg: self.anim_cfg.clone(),
+            image_max_cache_px: self.image_max_cache_px,
+            locals: self.locals.clone(),
+            local_state: self.local_state.clone(),
+            subs: Rc::clone(&self.subs),
+            style_leases: self.style_leases.clone(),
+            row_updaters: self.row_updaters.clone(),
+            indicator_hook: self.indicator_hook.clone(),
+            auto_scroll_hook: self.auto_scroll_hook.clone(),
+            parent_orientation: orientation,
+        }
+    }
+
+    pub(crate) fn anim_cfg_clone(&self) -> AnimationsConfig {
+        self.anim_cfg.clone()
     }
 
     /// Binds a reactive update closure to global `StateBus` keys (frame-coalesced),
     /// per-window `<state>` entries (`state.<name>`), AND local `<for>`/`<list>` row updaters.
-    fn bind_keys(&self, keys: HashSet<String>, updater: impl Fn() + 'static) {
+    pub(crate) fn bind_keys(&self, keys: HashSet<String>, updater: impl Fn() + 'static) {
         let cb: Rc<dyn Fn()> = Rc::new(updater);
         cb();
 
@@ -366,11 +608,11 @@ impl CompileCtx {
         }
     }
 
-    fn snapshot_locals(&self) -> Vec<LocalRowBinding> {
+    pub(crate) fn snapshot_locals(&self) -> Vec<LocalRowBinding> {
         self.locals.clone()
     }
 
-    fn snapshot_local_state(&self) -> Option<LocalStateStore> {
+    pub(crate) fn snapshot_local_state(&self) -> Option<LocalStateStore> {
         self.local_state.clone()
     }
 }
@@ -528,6 +770,7 @@ fn compile_window_instance(
     monitor: Option<&gdk::Monitor>,
 ) -> Option<WindowInstance> {
     let win_subs = Rc::new(RefCell::new(SubscriptionGroup::new(bus.clone())));
+    let win_style_leases = StyleLeaseBag::new();
     let ctx = CompileCtx {
         bus: bus.clone(),
         anim_cfg: anim_cfg.clone(),
@@ -535,8 +778,11 @@ fn compile_window_instance(
         locals: Vec::new(),
         local_state: None,
         subs: Rc::clone(&win_subs),
+        style_leases: win_style_leases.clone(),
         row_updaters: None,
         indicator_hook: None,
+        auto_scroll_hook: None,
+        parent_orientation: gtk4::Orientation::Horizontal,
     };
 
     let name = el.static_attr("name").unwrap_or("shellie-widget");
@@ -1014,6 +1260,7 @@ fn compile_window_instance(
         subs_count: Cell::new(0),
     });
     let child_subs_slot: Rc<RefCell<Option<SubscriptionGroup>>> = Rc::new(RefCell::new(None));
+    let child_leases_slot: Rc<RefCell<Option<StyleLeaseBag>>> = Rc::new(RefCell::new(None));
 
     let bus_mount = ctx.bus.clone();
     let anim_mount = ctx.anim_cfg.clone();
@@ -1022,6 +1269,7 @@ fn compile_window_instance(
     let slot_mount = panel_slot.clone();
     let ab_mount = anim_box.clone();
     let subs_slot_m = Rc::clone(&child_subs_slot);
+    let leases_slot_m = Rc::clone(&child_leases_slot);
     let tracker_m = Rc::clone(&tracker);
     let locals_mount = window_locals.clone();
     let ls_mount = local_state.clone();
@@ -1030,6 +1278,7 @@ fn compile_window_instance(
             return;
         }
         let child_subs = Rc::new(RefCell::new(SubscriptionGroup::new(bus_mount.clone())));
+        let child_leases = StyleLeaseBag::new();
         let child_ctx = CompileCtx {
             bus: bus_mount.clone(),
             anim_cfg: anim_mount.clone(),
@@ -1037,8 +1286,11 @@ fn compile_window_instance(
             locals: locals_mount.clone(),
             local_state: Some(ls_mount.clone()),
             subs: Rc::clone(&child_subs),
+            style_leases: child_leases.clone(),
             row_updaters: None,
             indicator_hook: None,
+            auto_scroll_hook: None,
+            parent_orientation: gtk4::Orientation::Vertical,
         };
         let built = compile_single_child(&ui_children, &child_ctx);
         let owned = std::mem::replace(
@@ -1047,6 +1299,7 @@ fn compile_window_instance(
         );
         tracker_m.subs_count.set(owned.len());
         *subs_slot_m.borrow_mut() = Some(owned);
+        *leases_slot_m.borrow_mut() = Some(child_leases);
         if let Some(ref c) = built {
             *tracker_m.root_widget.borrow_mut() = Some(c.downgrade());
             if let Some(ref ab) = ab_mount {
@@ -1075,6 +1328,7 @@ fn compile_window_instance(
     let slot_unmount = panel_slot;
     let ab_unmount = anim_box.clone();
     let subs_slot_u = Rc::clone(&child_subs_slot);
+    let leases_slot_u = Rc::clone(&child_leases_slot);
     let tracker_u = Rc::clone(&tracker);
     let ls_unmount = local_state.clone();
     let unmount_children = Rc::new(move || {
@@ -1095,6 +1349,9 @@ fn compile_window_instance(
         }
         *tracker_u.root_widget.borrow_mut() = None;
         tracker_u.subs_count.set(0);
+        if let Some(leases) = leases_slot_u.borrow_mut().take() {
+            leases.clear();
+        }
         drop(subs_slot_u.borrow_mut().take());
     });
 
@@ -1105,10 +1362,13 @@ fn compile_window_instance(
         locals: window_locals,
         local_state: Some(local_state.clone()),
         subs: Rc::clone(&ctx.subs),
+        style_leases: win_style_leases.clone(),
         row_updaters: None,
         indicator_hook: None,
+        auto_scroll_hook: None,
+        parent_orientation: gtk4::Orientation::Vertical,
     };
-    apply_universal_attrs(window.upcast_ref(), el, &win_ctx, false);
+    apply_universal_attrs(window.upcast_ref(), el, &win_ctx, false, false);
 
     if let Some(visible_raw) = el.static_attr("visible")
         && let Ok(vis_expr) = Expr::parse(visible_raw.trim())
@@ -1206,6 +1466,8 @@ fn compile_window_instance(
         window,
         window_subs: owned_win_subs,
         child_subs: child_subs_slot,
+        window_style_leases: win_style_leases,
+        child_style_leases: child_leases_slot,
         local_state,
         tracker,
         is_bar,
@@ -1292,14 +1554,27 @@ fn compile_element(el: &ElementNode, ctx: &CompileCtx) -> Option<gtk4::Widget> {
                 _ => gtk4::Orientation::Horizontal,
             };
             let spacing = el
-                .static_attr("spacing")
+                .static_attr("gap")
+                .or_else(|| el.static_attr("spacing"))
                 .and_then(|s| s.parse::<i32>().ok())
-                .unwrap_or(0);
+                .unwrap_or(0)
+                .max(0);
             let bx = gtk4::Box::new(orientation, spacing);
             if parse_bool_attr(el.static_attr("homogeneous"), false) {
                 bx.set_homogeneous(true);
             }
-            append_children_to_box(&bx, &el.children, ctx);
+            if let Some((pt, pr, pb, pl)) = resolve_box_padding(el)
+                && let Some(lease) = crate::ui::css::acquire_inline_style(&format!(
+                    "padding: {pt}px {pr}px {pb}px {pl}px"
+                ))
+            {
+                bx.add_css_class(lease.class_name());
+                ctx.style_leases.push_static(lease);
+            }
+            let justify = parse_box_justify(el.static_attr("justify"));
+            let cross_align = el.static_attr("align").map(parse_align);
+            let child_ctx = ctx.with_orientation(orientation);
+            append_children_to_box(&bx, &el.children, &child_ctx, orientation, justify, cross_align);
             bx.upcast()
         }
         "centerbox" => {
@@ -1346,8 +1621,18 @@ fn compile_element(el: &ElementNode, ctx: &CompileCtx) -> Option<gtk4::Widget> {
             if let Some(mw) = el.static_attr("max-width").and_then(|s| s.parse::<i32>().ok()) {
                 sw.set_max_content_width(mw.max(1));
             }
-            if let Some(child) = compile_single_child(&el.children, ctx) {
-                sw.set_child(Some(&child));
+            if let Some(scroll_to_attr) = el.attr("scroll-to") {
+                let hook = super::auto_scroll::AutoScrollHook::new();
+                let child_ctx = ctx.with_auto_scroll(Some(hook.clone()));
+                if let Some(child) = compile_single_child(&el.children, &child_ctx) {
+                    sw.set_child(Some(&child));
+                }
+                super::auto_scroll::attach_auto_scroll(&sw, el, scroll_to_attr, ctx, hook);
+            } else {
+                let child_ctx = ctx.with_auto_scroll(None);
+                if let Some(child) = compile_single_child(&el.children, &child_ctx) {
+                    sw.set_child(Some(&child));
+                }
             }
             sw.upcast()
         }
@@ -1355,10 +1640,18 @@ fn compile_element(el: &ElementNode, ctx: &CompileCtx) -> Option<gtk4::Widget> {
             let fb = gtk4::FlowBox::new();
             fb.set_selection_mode(gtk4::SelectionMode::None);
             fb.set_homogeneous(true);
-            if let Some(rs) = el.static_attr("row-spacing").and_then(|s| s.parse::<u32>().ok()) {
+            if let Some(rs) = el
+                .static_attr("row-spacing")
+                .or_else(|| el.static_attr("gap"))
+                .and_then(|s| s.parse::<u32>().ok())
+            {
                 fb.set_row_spacing(rs);
             }
-            if let Some(cs) = el.static_attr("col-spacing").and_then(|s| s.parse::<u32>().ok()) {
+            if let Some(cs) = el
+                .static_attr("col-spacing")
+                .or_else(|| el.static_attr("gap"))
+                .and_then(|s| s.parse::<u32>().ok())
+            {
                 fb.set_column_spacing(cs);
             }
             if let Some(cols) = el.static_attr("columns").and_then(|s| s.parse::<u32>().ok()) {
@@ -1392,6 +1685,15 @@ fn compile_element(el: &ElementNode, ctx: &CompileCtx) -> Option<gtk4::Widget> {
                 }
             }
             fb.upcast()
+        }
+        "flowbox" => compile_flowbox(el, ctx),
+        "popover" => compile_popover(el, ctx).upcast(),
+        "spacer" => {
+            let fixed = el
+                .static_attr("size")
+                .and_then(|s| s.trim().parse::<i32>().ok())
+                .filter(|&v| v > 0);
+            make_flex_spacer(ctx.parent_orientation, fixed).upcast()
         }
         "stack" => {
             let stack = gtk4::Stack::new();
@@ -1432,6 +1734,7 @@ fn compile_element(el: &ElementNode, ctx: &CompileCtx) -> Option<gtk4::Widget> {
         "switch" => compile_switch(el, ctx),
         "entry" => compile_entry(el, ctx),
         "progress" => compile_progress(el, ctx),
+        "linechart" => super::linechart::compile_linechart(el, ctx),
         "separator" => {
             let orientation = match el.static_attr("orientation").unwrap_or("horizontal") {
                 "vertical" => gtk4::Orientation::Vertical,
@@ -1443,26 +1746,33 @@ fn compile_element(el: &ElementNode, ctx: &CompileCtx) -> Option<gtk4::Widget> {
     };
 
     let skip_click_gesture = el.tag == "button";
-    apply_universal_attrs(&widget, el, ctx, skip_click_gesture);
+    let constraints = super::layout_bin::LayoutConstraints::from_element(el);
+    let wrap_bin = !constraints.is_empty();
+    apply_universal_attrs(&widget, el, ctx, skip_click_gesture, wrap_bin);
 
-    // Enforce explicit `fixed-width` / `max-width` on non-scroll containers so dynamic labels
-    // without `ellipsize="end"` cannot stretch the container past its configured limit.
-    if el.tag != "scroll" && el.tag != "image" {
-        let fw = el.static_attr("fixed-width").and_then(|s| s.parse::<i32>().ok());
-        let mw = el.static_attr("max-width").and_then(|s| s.parse::<i32>().ok());
-        let (lock_fw, lock_mw) = compute_width_constraints(fw, mw, None, false);
-        if lock_fw.is_some() || lock_mw.is_some() {
-            let (cw, ch) = widget.size_request();
-            if cw > 0 {
-                widget.set_size_request(-1, ch);
-            }
-            let bin = AnimBox::new();
-            bin.snap_open();
-            bin.set_fixed_width(lock_fw);
-            bin.set_max_width(lock_mw);
-            bin.set_child(Some(&widget));
-            return Some(bin.upcast());
+    // Wrap with lightweight `LayoutBin` ONLY when explicit `min-*`, `max-*`, or `fixed-*`
+    // constraints are set (zero overhead for ordinary widgets).
+    if wrap_bin {
+        let (cw, ch) = widget.size_request();
+        let next_w = if constraints.constrains_width() { -1 } else { cw };
+        let next_h = if constraints.constrains_height() { -1 } else { ch };
+        if next_w != cw || next_h != ch {
+            widget.set_size_request(next_w, next_h);
         }
+        let bin = super::layout_bin::LayoutBin::new(constraints);
+        bin.set_halign(widget.halign());
+        bin.set_valign(widget.valign());
+        bin.set_hexpand(widget.hexpands());
+        bin.set_vexpand(widget.vexpands());
+        widget.set_halign(gtk4::Align::Fill);
+        widget.set_valign(gtk4::Align::Fill);
+        widget.set_hexpand(false);
+        widget.set_vexpand(false);
+        bin.set_child(Some(&widget));
+        if let Some(ref if_expr) = el.if_expr {
+            bind_visibility(bin.upcast_ref(), if_expr.clone(), ctx);
+        }
+        return Some(bin.upcast());
     }
     Some(widget)
 }
@@ -1501,7 +1811,227 @@ fn extract_root_width_constraints(nodes: &[TemplateNode]) -> (Option<i32>, Optio
     (None, None)
 }
 
-fn append_children_to_box(bx: &gtk4::Box, children: &[TemplateNode], ctx: &CompileCtx) {
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum BoxJustify {
+    #[default]
+    Start,
+    Center,
+    End,
+    Between,
+    Around,
+}
+
+pub(crate) fn parse_box_justify(raw: Option<&str>) -> BoxJustify {
+    match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("center") => BoxJustify::Center,
+        Some("end") => BoxJustify::End,
+        Some("between" | "space-between") => BoxJustify::Between,
+        Some("around" | "space-around") => BoxJustify::Around,
+        _ => BoxJustify::Start,
+    }
+}
+
+/// Returns `(leading_spacer, between_spacers, trailing_spacer)` for Flexbox-style `justify`.
+pub(crate) fn plan_justify_spacers(justify: BoxJustify, child_count: usize) -> (bool, bool, bool) {
+    if child_count == 0 {
+        return (false, false, false);
+    }
+    match justify {
+        BoxJustify::Start => (false, false, false),
+        BoxJustify::Center => (true, false, true),
+        BoxJustify::End => (true, false, false),
+        BoxJustify::Between => (false, child_count > 1, false),
+        BoxJustify::Around => (true, child_count > 1, true),
+    }
+}
+
+/// Resolves `pad`, `pad-x`, `pad-y`, and `pad-{top,right,bottom,left}` into `(top, right, bottom, left)`.
+pub(crate) fn resolve_box_padding(el: &ElementNode) -> Option<(i32, i32, i32, i32)> {
+    let parse_p = |k: &str| {
+        el.static_attr(k)
+            .and_then(|s| s.trim().parse::<i32>().ok())
+            .map(|v| v.max(0))
+    };
+    let base = parse_p("pad");
+    let px = parse_p("pad-x");
+    let py = parse_p("pad-y");
+    let pt = parse_p("pad-top");
+    let pr = parse_p("pad-right");
+    let pb = parse_p("pad-bottom");
+    let pl = parse_p("pad-left");
+    if base.is_none()
+        && px.is_none()
+        && py.is_none()
+        && pt.is_none()
+        && pr.is_none()
+        && pb.is_none()
+        && pl.is_none()
+    {
+        return None;
+    }
+    let all = base.unwrap_or(0);
+    let top = pt.or(py).unwrap_or(all);
+    let bottom = pb.or(py).unwrap_or(all);
+    let left = pl.or(px).unwrap_or(all);
+    let right = pr.or(px).unwrap_or(all);
+    Some((top, right, bottom, left))
+}
+
+fn make_flex_spacer(orientation: gtk4::Orientation, fixed_size: Option<i32>) -> gtk4::Box {
+    let sp = gtk4::Box::new(orientation, 0);
+    sp.add_css_class("shellie-spacer");
+    if let Some(sz) = fixed_size.filter(|&v| v > 0) {
+        if orientation == gtk4::Orientation::Horizontal {
+            sp.set_width_request(sz);
+        } else {
+            sp.set_height_request(sz);
+        }
+    } else if orientation == gtk4::Orientation::Horizontal {
+        sp.set_hexpand(true);
+    } else {
+        sp.set_vexpand(true);
+    }
+    sp
+}
+
+fn compile_flowbox(el: &ElementNode, ctx: &CompileCtx) -> gtk4::Widget {
+    let fb = gtk4::FlowBox::new();
+    let sel_mode = match el
+        .static_attr("selection")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("single") => gtk4::SelectionMode::Single,
+        _ => gtk4::SelectionMode::None,
+    };
+    fb.set_selection_mode(sel_mode);
+    fb.set_homogeneous(parse_bool_attr(el.static_attr("homogeneous"), false));
+    if let Some(rs) = el
+        .static_attr("row-spacing")
+        .or_else(|| el.static_attr("gap"))
+        .and_then(|s| s.parse::<u32>().ok())
+    {
+        fb.set_row_spacing(rs);
+    }
+    if let Some(cs) = el
+        .static_attr("col-spacing")
+        .or_else(|| el.static_attr("gap"))
+        .and_then(|s| s.parse::<u32>().ok())
+    {
+        fb.set_column_spacing(cs);
+    }
+    if let Some(min_c) = el.static_attr("min-cols").and_then(|s| s.parse::<u32>().ok()) {
+        fb.set_min_children_per_line(min_c.max(1));
+    }
+    if let Some(max_c) = el.static_attr("max-cols").and_then(|s| s.parse::<u32>().ok()) {
+        fb.set_max_children_per_line(max_c.max(1));
+    }
+    for ch in &el.children {
+        match ch {
+            TemplateNode::For {
+                item_var,
+                list_expr,
+                key_expr,
+                children,
+                ..
+            } => {
+                mount_for_into_container(
+                    ForContainer::FlowBox { parent: fb.clone() },
+                    item_var,
+                    list_expr,
+                    key_expr.as_ref(),
+                    children,
+                    ctx,
+                );
+            }
+            other => {
+                if let Some(w) = compile_node_standalone(other, ctx) {
+                    fb.append(&w);
+                }
+            }
+        }
+    }
+    fb.upcast()
+}
+
+fn compile_popover(el: &ElementNode, ctx: &CompileCtx) -> gtk4::Popover {
+    let pop = gtk4::Popover::new();
+    let pos = match el
+        .static_attr("position")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("top") => gtk4::PositionType::Top,
+        Some("left") => gtk4::PositionType::Left,
+        Some("right") => gtk4::PositionType::Right,
+        _ => gtk4::PositionType::Bottom,
+    };
+    pop.set_position(pos);
+    pop.set_has_arrow(parse_bool_attr(el.static_attr("has-arrow"), true));
+    pop.set_autohide(parse_bool_attr(el.static_attr("autohide"), true));
+    if let Some(child) = compile_single_child(&el.children, ctx) {
+        pop.set_child(Some(&child));
+    }
+    pop
+}
+
+fn child_has_explicit_cross_align(node: &TemplateNode, orientation: gtk4::Orientation) -> bool {
+    let key = if orientation == gtk4::Orientation::Horizontal {
+        "valign"
+    } else {
+        "halign"
+    };
+    matches!(node, TemplateNode::Element(cel) if cel.static_attr(key).is_some())
+}
+
+fn append_children_to_box(
+    bx: &gtk4::Box,
+    children: &[TemplateNode],
+    ctx: &CompileCtx,
+    orientation: gtk4::Orientation,
+    justify: BoxJustify,
+    cross_align: Option<gtk4::Align>,
+) {
+    let has_for = children
+        .iter()
+        .any(|ch| matches!(ch, TemplateNode::For { .. }));
+    if !has_for && justify != BoxJustify::Start {
+        let mut built: Vec<(gtk4::Widget, bool)> = Vec::new();
+        for ch in children {
+            let explicit = child_has_explicit_cross_align(ch, orientation);
+            if let Some(w) = compile_node_standalone(ch, ctx) {
+                built.push((w, explicit));
+            }
+        }
+        let (lead, between, trail) = plan_justify_spacers(justify, built.len());
+        if lead {
+            bx.append(&make_flex_spacer(orientation, None));
+        }
+        for (idx, (w, explicit)) in built.into_iter().enumerate() {
+            if idx > 0 && between {
+                bx.append(&make_flex_spacer(orientation, None));
+            }
+            if let Some(a) = cross_align
+                && !explicit
+            {
+                if orientation == gtk4::Orientation::Horizontal {
+                    w.set_valign(a);
+                } else {
+                    w.set_halign(a);
+                }
+            }
+            bx.append(&w);
+        }
+        if trail {
+            bx.append(&make_flex_spacer(orientation, None));
+        }
+        return;
+    }
+
+    let (lead, _, trail) = plan_justify_spacers(justify, children.len());
+    if lead {
+        bx.append(&make_flex_spacer(orientation, None));
+    }
     for ch in children {
         match ch {
             TemplateNode::For {
@@ -1526,10 +2056,22 @@ fn append_children_to_box(bx: &gtk4::Box, children: &[TemplateNode], ctx: &Compi
             }
             other => {
                 if let Some(w) = compile_node_standalone(other, ctx) {
+                    if let Some(a) = cross_align
+                        && !child_has_explicit_cross_align(other, orientation)
+                    {
+                        if orientation == gtk4::Orientation::Horizontal {
+                            w.set_valign(a);
+                        } else {
+                            w.set_halign(a);
+                        }
+                    }
                     bx.append(&w);
                 }
             }
         }
+    }
+    if trail {
+        bx.append(&make_flex_spacer(orientation, None));
     }
 }
 
@@ -1823,7 +2365,23 @@ fn compile_button(el: &ElementNode, ctx: &CompileCtx) -> gtk4::Widget {
         .focus_on_click(false)
         .build();
 
-    if let Some(child) = compile_single_child(&el.children, ctx) {
+    let mut visual_children: Vec<TemplateNode> = Vec::with_capacity(el.children.len());
+    let mut attached_popovers: Vec<gtk4::Popover> = Vec::new();
+    for ch in &el.children {
+        if let TemplateNode::Element(cel) = ch
+            && cel.tag == "popover"
+        {
+            let pop = compile_popover(cel, ctx);
+            apply_universal_attrs(pop.upcast_ref(), cel, ctx, false, false);
+            pop.set_parent(&btn);
+            ctx.style_leases.push_popover(pop.clone());
+            attached_popovers.push(pop);
+        } else {
+            visual_children.push(ch.clone());
+        }
+    }
+
+    if let Some(child) = compile_single_child(&visual_children, ctx) {
         btn.set_child(Some(&child));
     }
 
@@ -1845,20 +2403,31 @@ fn compile_button(el: &ElementNode, ctx: &CompileCtx) -> gtk4::Widget {
         });
     }
 
-    for (ev_name, expr) in &el.events {
-        if ev_name == "click" {
-            let bus = ctx.bus.clone();
-            let locals = ctx.snapshot_locals();
-            let ls = ctx.snapshot_local_state();
-            let expr_c = expr.clone();
-            btn.connect_clicked(move |b| {
-                record_clicked_widget(b.upcast_ref());
+    let click_expr = el
+        .events
+        .iter()
+        .find(|(ev_name, _)| ev_name == "click")
+        .map(|(_, e)| e.clone());
+    if click_expr.is_some() || !attached_popovers.is_empty() {
+        let bus = ctx.bus.clone();
+        let locals = ctx.snapshot_locals();
+        let ls = ctx.snapshot_local_state();
+        btn.connect_clicked(move |b| {
+            record_clicked_widget(b.upcast_ref());
+            for pop in &attached_popovers {
+                if pop.is_visible() {
+                    pop.popdown();
+                } else {
+                    pop.popup();
+                }
+            }
+            if let Some(ref expr_c) = click_expr {
                 let scope = scope_from_locals_and_state(&locals, ls.as_ref());
                 if let Err(err) = expr_c.exec(&bus, &scope) {
                     eprintln!("shellie: on:click error: {err}");
                 }
-            });
-        }
+            }
+        });
     }
 
     btn.upcast()
@@ -2218,6 +2787,7 @@ fn mount_for_into_container(
     let parent_locals = ctx.snapshot_locals();
     let parent_ls = ctx.snapshot_local_state();
     let indicator_hook = ctx.indicator_hook.clone();
+    let auto_scroll_hook = ctx.auto_scroll_hook.clone();
     let warned_cap = Rc::new(Cell::new(false));
 
     ctx.bind_keys(keys, move || {
@@ -2254,12 +2824,14 @@ fn mount_for_into_container(
         let parent_locals_ref = parent_locals.clone();
         let parent_ls_ref = parent_ls.clone();
         let ind_ref = indicator_hook.clone();
+        let scroll_ref = auto_scroll_hook.clone();
 
         reconciler.borrow_mut().reconcile(
             keyed_items,
             |item_val| {
                 let item_cell = Rc::new(RefCell::new(item_val.clone()));
                 let row_subs = Rc::new(RefCell::new(SubscriptionGroup::new(bus_ref.clone())));
+                let row_leases = StyleLeaseBag::new();
                 let row_updaters: RowUpdaters = Rc::new(RefCell::new(Vec::new()));
 
                 let row_ctx = CompileCtx {
@@ -2269,8 +2841,11 @@ fn mount_for_into_container(
                     locals: parent_locals_ref.clone(),
                     local_state: parent_ls_ref.clone(),
                     subs: Rc::clone(&row_subs),
+                    style_leases: row_leases.clone(),
                     row_updaters: None,
                     indicator_hook: ind_ref.clone(),
+                    auto_scroll_hook: scroll_ref.clone(),
+                    parent_orientation: gtk4::Orientation::Horizontal,
                 }
                 .with_row_scope(
                     item_var_s.clone(),
@@ -2299,6 +2874,7 @@ fn mount_for_into_container(
                         }
                     }),
                     _subs: owned_subs,
+                    _cleanup: Some(Box::new(OwnedStyleLeaseBag(row_leases))),
                 }
             },
             |slot, new_val| {
@@ -2315,11 +2891,15 @@ fn mount_for_into_container(
         if let Some(ref hook) = indicator_hook {
             hook.sync_container();
         }
+        if let Some(ref hook) = auto_scroll_hook {
+            hook.schedule_recompute();
+        }
     });
 }
 
 struct VirtualRowState {
     _subs: SubscriptionGroup,
+    _style_leases: OwnedStyleLeaseBag,
 }
 
 /// Virtualized `<list each="item in list" key="..." item-height="...">` backed by
@@ -2362,6 +2942,7 @@ fn compile_virtual_list(
         let val = boxed.borrow::<Value>().clone();
         let item_cell = Rc::new(RefCell::new(val));
         let row_subs = Rc::new(RefCell::new(SubscriptionGroup::new(bus_f.clone())));
+        let row_leases = StyleLeaseBag::new();
         let row_updaters: RowUpdaters = Rc::new(RefCell::new(Vec::new()));
 
         let row_ctx = CompileCtx {
@@ -2371,8 +2952,11 @@ fn compile_virtual_list(
             locals: parent_locals.clone(),
             local_state: ls_bind.clone(),
             subs: Rc::clone(&row_subs),
+            style_leases: row_leases.clone(),
             row_updaters: None,
             indicator_hook: None,
+            auto_scroll_hook: None,
+            parent_orientation: gtk4::Orientation::Vertical,
         }
         .with_row_scope(
             item_var_s.clone(),
@@ -2393,9 +2977,13 @@ fn compile_virtual_list(
             SubscriptionGroup::new(bus_f.clone()),
         );
         let addr = list_item.as_ptr() as usize;
-        states_bind
-            .borrow_mut()
-            .insert(addr, VirtualRowState { _subs: owned_subs });
+        states_bind.borrow_mut().insert(
+            addr,
+            VirtualRowState {
+                _subs: owned_subs,
+                _style_leases: OwnedStyleLeaseBag(row_leases),
+            },
+        );
     });
 
     let states_unbind = Rc::clone(&row_states);
@@ -2435,6 +3023,7 @@ fn apply_universal_attrs(
     el: &ElementNode,
     ctx: &CompileCtx,
     skip_left_click_gesture: bool,
+    skip_if_visibility: bool,
 ) {
     if let Some(id) = el.static_attr("id") {
         widget.set_widget_name(id);
@@ -2489,6 +3078,33 @@ fn apply_universal_attrs(
         }
     }
 
+    if let Some(style_attr) = el.attr("style") {
+        match style_attr {
+            AttrValue::Static(s) => {
+                if let Some(lease) = crate::ui::css::acquire_inline_style(s) {
+                    widget.add_css_class(lease.class_name());
+                    ctx.style_leases.push_static(lease);
+                }
+            }
+            AttrValue::Template(tpl) => {
+                let slot: Rc<RefCell<Option<crate::ui::css::InlineStyleLease>>> =
+                    Rc::new(RefCell::new(None));
+                ctx.style_leases.push_dynamic(Rc::clone(&slot));
+                let w_cb = widget.clone();
+                bind_template_string(tpl, ctx, move |rendered| {
+                    let mut cur = slot.borrow_mut();
+                    if let Some(prev) = cur.take() {
+                        w_cb.remove_css_class(prev.class_name());
+                    }
+                    if let Some(next) = crate::ui::css::acquire_inline_style(&rendered) {
+                        w_cb.add_css_class(next.class_name());
+                        *cur = Some(next);
+                    }
+                });
+            }
+        }
+    }
+
     if let Some(tip_attr) = el.attr("tooltip") {
         let w_cb = widget.clone();
         bind_attr_string(tip_attr, ctx, move |tip| {
@@ -2532,7 +3148,9 @@ fn apply_universal_attrs(
         });
     }
 
-    if let Some(ref if_expr) = el.if_expr {
+    if !skip_if_visibility
+        && let Some(ref if_expr) = el.if_expr
+    {
         bind_visibility(widget, if_expr.clone(), ctx);
     }
 
@@ -2621,7 +3239,7 @@ fn bind_visibility(widget: &gtk4::Widget, expr: Expr, ctx: &CompileCtx) {
     });
 }
 
-fn bind_attr_string(attr: &AttrValue, ctx: &CompileCtx, apply: impl Fn(String) + 'static) {
+pub(crate) fn bind_attr_string(attr: &AttrValue, ctx: &CompileCtx, apply: impl Fn(String) + 'static) {
     match attr {
         AttrValue::Static(s) => apply(s.clone()),
         AttrValue::Template(tpl) => bind_template_string(tpl, ctx, apply),
@@ -2641,7 +3259,7 @@ fn bind_template_string(tpl: &TemplateString, ctx: &CompileCtx, apply: impl Fn(S
     });
 }
 
-fn scope_from_locals_and_state(
+pub(crate) fn scope_from_locals_and_state(
     locals: &[LocalRowBinding],
     local_state: Option<&LocalStateStore>,
 ) -> EvalScope {
@@ -3159,5 +3777,80 @@ mod tests {
         assert_eq!(compute_width_constraints(None, None, Some(380), true), (Some(380), None));
         assert_eq!(compute_width_constraints(None, None, Some(380), false), (None, None));
         assert_eq!(compute_width_constraints(Some(0), Some(-1), Some(0), true), (None, None));
+    }
+
+    #[test]
+    fn plans_flexbox_justify_spacers_and_box_padding() {
+        assert_eq!(plan_justify_spacers(BoxJustify::Start, 3), (false, false, false));
+        assert_eq!(plan_justify_spacers(BoxJustify::Center, 2), (true, false, true));
+        assert_eq!(plan_justify_spacers(BoxJustify::End, 2), (true, false, false));
+        assert_eq!(plan_justify_spacers(BoxJustify::Between, 3), (false, true, false));
+        assert_eq!(plan_justify_spacers(BoxJustify::Between, 1), (false, false, false));
+        assert_eq!(plan_justify_spacers(BoxJustify::Around, 2), (true, true, true));
+        assert_eq!(plan_justify_spacers(BoxJustify::Around, 0), (false, false, false));
+
+        assert_eq!(parse_box_justify(Some("between")), BoxJustify::Between);
+        assert_eq!(parse_box_justify(Some("space-around")), BoxJustify::Around);
+        assert_eq!(parse_box_justify(None), BoxJustify::Start);
+
+        let pf = super::super::template::parse_file(
+            "box.xml",
+            r#"<window name="w"><box pad="10" pad-x="16" pad-top="4" gap="6" justify="between" align="center"><label text="a"/><spacer size="8"/><label text="b"/></box></window>"#,
+        )
+        .unwrap();
+        let TemplateNode::Element(win) = &pf.nodes[0] else {
+            panic!("expected window");
+        };
+        let TemplateNode::Element(bx) = &win.children[0] else {
+            panic!("expected box");
+        };
+        assert_eq!(resolve_box_padding(bx), Some((4, 16, 10, 16)));
+        assert_eq!(bx.static_attr("gap"), Some("6"));
+        assert_eq!(bx.static_attr("justify"), Some("between"));
+        assert_eq!(bx.static_attr("align"), Some("center"));
+    }
+
+    #[test]
+    fn parses_flowbox_popover_and_formats_tree_inspector_lines() {
+        let xml = r#"
+<window name="w">
+  <box orientation="vertical">
+    <flowbox gap="6" min-cols="2" max-cols="4" selection="single">
+      <for each="t in tags" key="t"><label text="{{ t }}" /></for>
+    </flowbox>
+    <button>
+      <label text="Menu" />
+      <popover position="bottom" has-arrow="true" autohide="true">
+        <label text="Item" />
+      </popover>
+    </button>
+  </box>
+</window>
+"#;
+        let pf = super::super::template::parse_file("ui.xml", xml).unwrap();
+        assert!(pf.warnings.is_empty(), "{:?}", pf.warnings);
+        let warns = super::super::template::audit_xml_unknown_attrs(&pf.nodes, None);
+        assert!(warns.is_empty(), "{warns:?}");
+
+        let line = format_widget_tree_line(
+            &WidgetTreeInfo {
+                type_name: "ShellieLayoutBin".to_owned(),
+                id: "hero-card".to_owned(),
+                classes: vec!["bento-card".to_owned(), "accent-sky".to_owned()],
+                width: 320,
+                height: 140,
+                visible: true,
+                halign: "fill",
+                valign: "start",
+                hexpand: true,
+                vexpand: false,
+                constraints: "fixed-w=320,max-h=200".to_owned(),
+            },
+            2,
+        );
+        assert_eq!(
+            line,
+            "    ShellieLayoutBin#hero-card.bento-card.accent-sky alloc=320x140 vis=true align=fill/start exp=1/0 [fixed-w=320,max-h=200]\n"
+        );
     }
 }

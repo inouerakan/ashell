@@ -1,0 +1,18 @@
+<!-- shellie-example: v0.7 -->
+<component xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+           xsi:noNamespaceSchemaLocation="../../docs/v0.6/schema/shellie.xsd"
+           xmlns:class="urn:shellie:class"
+           xmlns:on="urn:shellie:on"
+           name="SysStatTile"
+           props="title, value, subtitle='', icon='utilities-system-monitor-symbolic', accent='sky'">
+  <box class="sysmon-stat-tile" spacing="10" valign="center">
+    <box class="icon-badge round badge-{{ accent }}" halign="center" valign="center" hexpand="false" vexpand="false">
+      <icon name="{{ icon }}" size="15" />
+    </box>
+    <box orientation="vertical" spacing="1" hexpand="true" valign="center">
+      <label text="{{ title }}" class="bento-sub" halign="start" ellipsize="end" />
+      <label text="{{ value }}" class="sysmon-stat-value" halign="start" ellipsize="end" />
+      <label if="subtitle != ''" text="{{ subtitle }}" class="sysmon-stat-sub" halign="start" ellipsize="end" />
+    </box>
+  </box>
+</component>

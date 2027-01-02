@@ -1,0 +1,84 @@
+<!-- shellie-example: v0.7 -->
+<window xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:noNamespaceSchemaLocation="../shellie.xsd"
+        xmlns:class="urn:shellie:class"
+        xmlns:on="urn:shellie:on"
+        xmlns:c="urn:shellie:component"
+        name="shellie-sysmon"
+        output="focused"
+        layer="overlay"
+        anchor="top right"
+        follow-bar="true"
+        bar-gap="8"
+        margin-right="12"
+        exclusive="false"
+        keyboard="exclusive"
+        overlay-group="true"
+        lazy-mount="true"
+        visible="overlay.active == 'sysmon'"
+        anim-in="bar-auto"
+        anim-out="bar-auto">
+  <bind key="Escape" action="overlay.close()" />
+
+  <source name="sysmon"
+          exec="bash ~/.config/shellie/scripts/sysmon.sh"
+          interval="5s"
+          timeout="5s"
+          format="json"
+          pause-when-hidden="true" />
+
+  <box orientation="vertical" class="panel-surface sysmon-panel" spacing="12" fixed-width="360">
+    <!-- Header -->
+    <PanelHeader title="System Monitor" subtitle="Uptime {{ source.sysmon.uptime | default('-') }}">
+      <button class="circle-btn" tooltip="Refresh sekarang" on:click="source.refresh('sysmon')">
+        <icon name="view-refresh-symbolic" size="15" />
+      </button>
+    </PanelHeader>
+
+    <!-- CPU Chart -->
+    <BentoCard title="CPU" subtitle="{{ source.sysmon.cpu | default(0) }}% · {{ source.sysmon.temp_c | default(0) }}°C">
+      <linechart class="sysmon-chart"
+                 series="source.sysmon.cpu_history"
+                 min="0"
+                 max="100"
+                 smooth="true"
+                 fill="true"
+                 dots="false"
+                 ref-lines="50,85"
+                 color="@accent_sky"
+                 stroke-width="2.0"
+                 height="76"
+                 hexpand="true" />
+    </BentoCard>
+
+    <!-- RAM Chart -->
+    <BentoCard title="RAM" subtitle="{{ source.sysmon.mem_pct | default(0) }}% ({{ source.sysmon.mem_used_gb | default('0') }} / {{ source.sysmon.mem_total_gb | default('0') }} GB)">
+      <linechart class="sysmon-chart"
+                 series="source.sysmon.ram_history"
+                 min="0"
+                 max="100"
+                 smooth="true"
+                 fill="true"
+                 dots="false"
+                 ref-lines="50,85"
+                 color="@accent_lavender"
+                 stroke-width="2.0"
+                 height="76"
+                 hexpand="true" />
+    </BentoCard>
+
+    <!-- Compact Tiles -->
+    <grid columns="2" col-spacing="8" row-spacing="8" homogeneous="true">
+      <c:SysStatTile title="Disk (/)"
+                     value="{{ source.sysmon.disk_pct | default(0) }}%"
+                     subtitle="{{ source.sysmon.disk_used | default('-') }} / {{ source.sysmon.disk_total | default('-') }}"
+                     icon="drive-harddisk-symbolic"
+                     accent="peach" />
+      <c:SysStatTile title="Load Avg"
+                     value="{{ source.sysmon.load1 | default('0.00') }}"
+                     subtitle="{{ source.sysmon.load5 | default('0.00') }} · {{ source.sysmon.load15 | default('0.00') }}"
+                     icon="utilities-system-monitor-symbolic"
+                     accent="sage" />
+    </grid>
+  </box>
+</window>

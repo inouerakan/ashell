@@ -1,0 +1,76 @@
+/* shellie example: weather sidebar (v0.7.0)
+ * Tambahkan `@import url("weather.css");` ke `~/.config/shellie/style.css`.
+ * Memakai token warna dari `colors.css` agar otomatis adaptif ke `window.dark`.
+ */
+
+.weather-sidebar {
+  border-radius: 22px;
+}
+
+.weather-hero-icon {
+  min-width: 56px;
+  min-height: 56px;
+  border-radius: 9999px;
+  background-color: alpha(@ink_primary, 0.14);
+  color: @ink_primary;
+}
+
+.weather-hero-temp {
+  font-size: 30px;
+  font-weight: 800;
+  color: @ink_primary;
+  font-feature-settings: "tnum";
+}
+
+.weather-hero-stats {
+  margin-top: 2px;
+}
+
+.weather-stat-chip {
+  background-color: alpha(@ink_primary, 0.12);
+  border-radius: 9999px;
+  padding: 5px 10px;
+  color: @ink_primary;
+}
+
+.weather-day-col,
+.weather-hour-col {
+  background-color: @bg_elevated;
+  border-radius: 12px;
+  padding: 6px 2px;
+}
+
+.weather-col-label {
+  font-size: 10px;
+  font-weight: 600;
+  color: @ink_secondary;
+  font-feature-settings: "tnum";
+}
+
+.weather-col-hi {
+  font-size: 11px;
+  font-weight: 700;
+  color: @ink_primary;
+  font-feature-settings: "tnum";
+}
+
+.weather-col-lo {
+  font-size: 10px;
+  font-weight: 500;
+  color: @ink_muted;
+  font-feature-settings: "tnum";
+}
+
+.weather-metric-tabs {
+  margin-bottom: 4px;
+}
+
+.weather-chart {
+  color: @ink_primary;
+  margin-top: 4px;
+}
+
+window.dark .weather-day-col,
+window.dark .weather-hour-col {
+  background-color: alpha(@bg_elevated, 0.85);
+}

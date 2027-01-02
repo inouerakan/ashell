@@ -565,6 +565,18 @@ mod tests {
 
     #[test]
     fn frame_coalescing_deduplicates_multi_key_updates() {
+        let ctx = gtk4::glib::MainContext::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let _guard = loop {
+            match ctx.acquire() {
+                Ok(g) => break g,
+                Err(_) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(e) => panic!("acquire main context: {e}"),
+            }
+        };
+
         let bus = StateBus::new();
         let hits = Rc::new(Cell::new(0usize));
         let hits_cb = Rc::clone(&hits);

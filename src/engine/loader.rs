@@ -425,6 +425,23 @@ impl DeclarativeHost {
             .is_some_and(|rt| rt.toggle_window(name))
     }
 
+    /// Triggers an immediate safe refresh of `<source name="...">` on the active bundle.
+    pub fn refresh_source(&self, name: &str) -> bool {
+        self.inner.borrow().sources.refresh(name)
+    }
+
+    /// Formats the mounted GTK4 widget tree for `shellie inspect --tree [window]`.
+    pub fn tree_report(&self, filter_window: Option<&str>) -> String {
+        self.inner
+            .borrow()
+            .runtime
+            .as_ref()
+            .map_or_else(
+                || "(tidak ada window deklaratif aktif)\n".to_owned(),
+                |rt| rt.tree_report(filter_window),
+            )
+    }
+
     /// Formats a live performance summary for `shellie inspect --perf`.
     pub fn perf_report(&self) -> String {
         let guard = self.inner.borrow();

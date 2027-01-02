@@ -1,5 +1,5 @@
-use std::cell::RefCell;
-use std::collections::HashSet;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, HashSet};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,6 +17,135 @@ const DEFAULT_CSS: &str = include_str!("../../style.css");
 pub const MAX_CSS_IMPORT_DEPTH: usize = 4;
 const CSS_RELOAD_DEBOUNCE_MS: u64 = 80;
 
+/// Controlled lightweight baseline reset layered at `STYLE_PROVIDER_PRIORITY_APPLICATION - 1`
+/// (above GTK/Adwaita defaults, strictly below user `style.css` at `PRIORITY_USER`).
+/// Neutralizes unexpected chrome, shadows, outlines, and minimum sizes on common widgets
+/// without interfering with the 12 Cold Start templates.
+pub const BASELINE_RESET_CSS: &str = r#"button {
+  background-image: none;
+  background-color: transparent;
+  border: none;
+  box-shadow: none;
+  outline: none;
+  text-shadow: none;
+  -gtk-icon-shadow: none;
+  padding: 0;
+  min-width: 0;
+  min-height: 0;
+}
+
+entry {
+  background-image: none;
+  background-color: transparent;
+  border: none;
+  box-shadow: none;
+  outline: none;
+  min-height: 0;
+}
+
+listview,
+listview > row {
+  background-image: none;
+  background-color: transparent;
+  border: none;
+  box-shadow: none;
+  outline: none;
+  padding: 0;
+  min-height: 0;
+}
+
+popover,
+popover > contents,
+popover > arrow {
+  background-image: none;
+  background-color: transparent;
+  border: none;
+  box-shadow: none;
+  outline: none;
+}
+
+button:focus,
+button:focus-visible,
+button:focus-within,
+entry:focus,
+entry:focus-within,
+listview > row:focus,
+*:focus,
+*:focus-visible {
+  outline-style: none;
+  outline-width: 0;
+  outline-color: transparent;
+}
+"#;
+
+/// Maps 1-based line numbers of a flattened stylesheet back to `(source_file, source_line)`.
+pub type CssLineMap = Vec<(PathBuf, usize)>;
+
+fn map_css_location(
+    line_map: Option<&CssLineMap>,
+    fallback_label: &str,
+    flat_line: usize,
+) -> (String, usize) {
+    if let Some(map) = line_map
+        && flat_line >= 1
+        && let Some((path, orig_line)) = map.get(flat_line - 1)
+    {
+        return (path.display().to_string(), *orig_line);
+    }
+    (fallback_label.to_owned(), flat_line.max(1))
+}
+
+fn format_css_parsing_error(
+    line_map: Option<&CssLineMap>,
+    fallback_label: &str,
+    section: &gtk4::CssSection,
+    err: &glib::Error,
+) -> String {
+    let loc = section.start_location();
+    let flat_line = loc.lines() + 1;
+    let col = loc.line_chars() + 1;
+    let (file, orig_line) = map_css_location(line_map, fallback_label, flat_line);
+    format!("{file}:{orig_line}:{col}: {err}")
+}
+
+fn is_fatal_gtk_css_error(err: &glib::Error) -> bool {
+    err.matches(gtk4::CssParserError::Syntax) || err.matches(gtk4::CssParserError::Import)
+}
+
+/// Optional baseline CSS reset layer (`STYLE_PROVIDER_PRIORITY_APPLICATION - 1`),
+/// toggled via `config.json` key `"css_reset"` (default `true`).
+#[derive(Clone)]
+pub struct BaselineResetCss {
+    provider: gtk4::CssProvider,
+}
+
+impl BaselineResetCss {
+    pub fn new(config: &Config) -> Self {
+        let provider = gtk4::CssProvider::new();
+        provider.connect_parsing_error(|_provider, section, err| {
+            eprintln!(
+                "shellie: baseline CSS reset error: {}",
+                format_css_parsing_error(None, "<baseline-reset>", section, err)
+            );
+        });
+        if let Some(display) = gdk::Display::default() {
+            gtk4::style_context_add_provider_for_display(
+                &display,
+                &provider,
+                gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION.saturating_sub(1),
+            );
+        }
+        let this = Self { provider };
+        this.apply(config.css_reset);
+        this
+    }
+
+    pub fn apply(&self, enabled: bool) {
+        self.provider
+            .load_from_string(if enabled { BASELINE_RESET_CSS } else { "" });
+    }
+}
+
 /// Dynamic CSS provider layered above preset & base `style.css` (`PRIORITY_USER + 2`)
 /// so theme colors, fonts, radii, opacities, and bar spacing hot-reload live from `config.json`.
 #[derive(Clone)]
@@ -29,9 +158,8 @@ impl ThemeCss {
         let provider = gtk4::CssProvider::new();
         provider.connect_parsing_error(|_provider, section, err| {
             eprintln!(
-                "shellie: theme override CSS error at line {}: {}",
-                section.start_location().lines() + 1,
-                err
+                "shellie: theme override CSS error: {}",
+                format_css_parsing_error(None, "<theme-override>", section, err)
             );
         });
 
@@ -62,22 +190,43 @@ pub fn effective_theme_override_css(config: &Config) -> String {
     }
 }
 
+struct PresetCssState {
+    last_valid_css: String,
+    source_label: String,
+    line_map: Option<CssLineMap>,
+    saw_fatal_error: bool,
+}
+
 /// Optional preset stylesheet layer (`PRIORITY_USER + 1`), sitting cleanly between the
 /// base `style.css` (`PRIORITY_USER`) and user `config.json` overrides (`PRIORITY_USER + 2`).
 #[derive(Clone)]
 pub struct PresetCss {
     provider: gtk4::CssProvider,
+    state: Rc<RefCell<PresetCssState>>,
 }
 
 impl PresetCss {
     pub fn new() -> Self {
         let provider = gtk4::CssProvider::new();
-        provider.connect_parsing_error(|_provider, section, err| {
-            eprintln!(
-                "shellie: preset CSS error at line {}: {}",
-                section.start_location().lines() + 1,
-                err
+        let state = Rc::new(RefCell::new(PresetCssState {
+            last_valid_css: String::new(),
+            source_label: "<preset-css>".to_owned(),
+            line_map: None,
+            saw_fatal_error: false,
+        }));
+        let state_err = Rc::clone(&state);
+        provider.connect_parsing_error(move |_provider, section, err| {
+            let mut st = state_err.borrow_mut();
+            let msg = format_css_parsing_error(
+                st.line_map.as_ref(),
+                &st.source_label,
+                section,
+                err,
             );
+            eprintln!("shellie: preset CSS error: {msg}");
+            if is_fatal_gtk_css_error(err) {
+                st.saw_fatal_error = true;
+            }
         });
 
         if let Some(display) = gdk::Display::default() {
@@ -88,11 +237,46 @@ impl PresetCss {
             );
         }
 
-        Self { provider }
+        Self { provider, state }
     }
 
     pub fn apply(&self, css: Option<&str>) {
-        self.provider.load_from_string(css.unwrap_or(""));
+        self.apply_with_source(css, "<preset-css>", None);
+    }
+
+    pub fn apply_with_source(
+        &self,
+        css: Option<&str>,
+        label: &str,
+        line_map: Option<CssLineMap>,
+    ) {
+        let next = css.unwrap_or("");
+        {
+            let mut st = self.state.borrow_mut();
+            st.source_label = label.to_owned();
+            st.line_map = line_map;
+            st.saw_fatal_error = false;
+        }
+        self.provider.load_from_string(next);
+        let rollback = {
+            let mut st = self.state.borrow_mut();
+            if st.saw_fatal_error && !st.last_valid_css.is_empty() {
+                st.saw_fatal_error = false;
+                Some(st.last_valid_css.clone())
+            } else {
+                if !st.saw_fatal_error {
+                    st.last_valid_css = next.to_owned();
+                }
+                st.saw_fatal_error = false;
+                None
+            }
+        };
+        if let Some(prev) = rollback {
+            eprintln!(
+                "shellie: menjaga preset CSS valid terakhir karena error sintaks pada {label}"
+            );
+            self.provider.load_from_string(&prev);
+        }
     }
 }
 
@@ -100,6 +284,197 @@ impl Default for PresetCss {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Pure deduplicating table backing the single centralized inline `style="..."` `CssProvider`.
+#[derive(Debug, Default)]
+pub struct InlineStyleTable {
+    entries: BTreeMap<String, (String, usize)>,
+}
+
+impl InlineStyleTable {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Normalizes a raw XML `style="..."` declaration block and returns `(class_name, decl)`.
+    /// Rejects empty strings and declarations containing braces `{`/`}` so a single bad
+    /// widget can never corrupt rules belonging to other widgets in the shared provider.
+    pub fn normalize_and_hash(raw: &str) -> Result<Option<(String, String)>, String> {
+        let trimmed = raw.trim().trim_matches(';').trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        if trimmed.contains('{') || trimmed.contains('}') {
+            return Err("inline style tidak boleh mengandung '{' atau '}'".to_owned());
+        }
+        let collapsed = trimmed
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let normalized = collapsed.trim_end_matches(';').trim().to_owned();
+        if normalized.is_empty() {
+            return Ok(None);
+        }
+        let hash = fnv1a_64(normalized.as_bytes());
+        Ok(Some((format!("shellie-s-{hash:016x}"), normalized)))
+    }
+
+    /// Registers a declaration block, deduplicating identical blocks via ref-counting.
+    /// Returns `(class_name, changed)` where `changed` is `true` only when a new rule was added.
+    pub fn acquire(&mut self, raw: &str) -> Result<Option<(String, bool)>, String> {
+        let Some((cls, decl)) = Self::normalize_and_hash(raw)? else {
+            return Ok(None);
+        };
+        if let Some((_, count)) = self.entries.get_mut(&cls) {
+            *count = count.saturating_add(1);
+            return Ok(Some((cls, false)));
+        }
+        self.entries.insert(cls.clone(), (decl, 1));
+        Ok(Some((cls, true)))
+    }
+
+    /// Releases one reference to `class_name`. Returns `true` when the rule was removed (count -> 0).
+    pub fn release(&mut self, class_name: &str) -> bool {
+        let should_remove = if let Some((_, count)) = self.entries.get_mut(class_name) {
+            *count = count.saturating_sub(1);
+            *count == 0
+        } else {
+            return false;
+        };
+        if should_remove {
+            self.entries.remove(class_name);
+        }
+        should_remove
+    }
+
+    pub fn build_stylesheet(&self) -> String {
+        let mut out = String::new();
+        for (cls, (decl, _)) in &self.entries {
+            out.push('.');
+            out.push_str(cls);
+            out.push_str(" { ");
+            out.push_str(decl);
+            out.push_str("; }\n");
+        }
+        out
+    }
+}
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+struct InlineStyleHub {
+    table: InlineStyleTable,
+    provider: Option<gtk4::CssProvider>,
+}
+
+impl InlineStyleHub {
+    fn new() -> Self {
+        Self {
+            table: InlineStyleTable::new(),
+            provider: None,
+        }
+    }
+
+    fn ensure_provider(&mut self) -> Option<&gtk4::CssProvider> {
+        if self.provider.is_none()
+            && let Some(display) = gdk::Display::default()
+        {
+            let provider = gtk4::CssProvider::new();
+            provider.connect_parsing_error(|_provider, section, err| {
+                eprintln!(
+                    "shellie: inline style CSS error: {}",
+                    format_css_parsing_error(None, "<inline-style>", section, err)
+                );
+            });
+            gtk4::style_context_add_provider_for_display(
+                &display,
+                &provider,
+                gtk4::STYLE_PROVIDER_PRIORITY_USER + 3,
+            );
+            self.provider = Some(provider);
+        }
+        self.provider.as_ref()
+    }
+
+    fn flush(&mut self) {
+        let css = self.table.build_stylesheet();
+        if let Some(p) = self.ensure_provider() {
+            p.load_from_string(&css);
+        }
+    }
+}
+
+thread_local! {
+    static INLINE_STYLE_HUB: RefCell<InlineStyleHub> = RefCell::new(InlineStyleHub::new());
+}
+
+/// RAII handle keeping a deduplicated inline `style="..."` rule alive in the single shared
+/// `CssProvider`. Dropping the last lease for a style removes its rule immediately (0 leaks).
+#[derive(Debug)]
+pub struct InlineStyleLease {
+    class_name: String,
+}
+
+impl InlineStyleLease {
+    pub fn class_name(&self) -> &str {
+        &self.class_name
+    }
+}
+
+impl Drop for InlineStyleLease {
+    fn drop(&mut self) {
+        INLINE_STYLE_HUB.with(|hub| {
+            let mut h = hub.borrow_mut();
+            if h.table.release(&self.class_name) {
+                h.flush();
+            }
+        });
+    }
+}
+
+/// Acquires a scoped, deduplicated CSS class for an inline XML `style="..."` block.
+pub fn acquire_inline_style(raw: &str) -> Option<InlineStyleLease> {
+    INLINE_STYLE_HUB.with(|hub| {
+        let mut h = hub.borrow_mut();
+        match h.table.acquire(raw) {
+            Ok(Some((cls, changed))) => {
+                if changed {
+                    h.flush();
+                }
+                Some(InlineStyleLease { class_name: cls })
+            }
+            Ok(None) => None,
+            Err(err) => {
+                eprintln!("shellie: inline style diabaikan: {err}");
+                None
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+pub fn inline_style_count() -> usize {
+    INLINE_STYLE_HUB.with(|hub| hub.borrow().table.len())
 }
 
 fn sanitize_css_token(raw: &str, fallback: &str) -> String {
@@ -815,6 +1190,7 @@ fn resolve_style_path_from(
 #[derive(Debug, Clone, Default)]
 pub struct ResolvedCssBundle {
     pub css: String,
+    pub line_map: CssLineMap,
     pub files: Vec<PathBuf>,
     pub errors: Vec<String>,
     pub bg_surface: Option<String>,
@@ -832,6 +1208,42 @@ pub fn resolve_css_imports(entry_path: &Path) -> ResolvedCssBundle {
     bundle.bg_surface = extract_define_color(&out, "bg_surface");
     bundle.css = out;
     bundle
+}
+
+fn push_mapped_str(
+    out: &mut String,
+    line_map: &mut CssLineMap,
+    file: &Path,
+    src_line: usize,
+    text: &str,
+) {
+    if line_map.is_empty() {
+        line_map.push((file.to_path_buf(), src_line));
+    }
+    let mut line = src_line;
+    for ch in text.chars() {
+        out.push(ch);
+        if ch == '\n' {
+            line += 1;
+            line_map.push((file.to_path_buf(), line));
+        }
+    }
+}
+
+fn push_mapped_char(
+    out: &mut String,
+    line_map: &mut CssLineMap,
+    file: &Path,
+    src_line: usize,
+    ch: char,
+) {
+    if line_map.is_empty() {
+        line_map.push((file.to_path_buf(), src_line));
+    }
+    out.push(ch);
+    if ch == '\n' {
+        line_map.push((file.to_path_buf(), src_line + 1));
+    }
 }
 
 fn canonical_or_clean(path: &Path) -> PathBuf {
@@ -886,34 +1298,37 @@ fn expand_css_file(
     while cursor < bytes.len() {
         let ch = bytes[cursor];
         if in_comment {
-            if ch == b'\n' {
-                line += 1;
-            }
             if ch == b'*' && cursor + 1 < bytes.len() && bytes[cursor + 1] == b'/' {
-                out.push_str("*/");
+                push_mapped_str(out, &mut bundle.line_map, path, line, "*/");
                 cursor += 2;
                 in_comment = false;
             } else {
                 let c = raw[cursor..].chars().next().unwrap();
-                out.push(c);
+                push_mapped_char(out, &mut bundle.line_map, path, line, c);
+                if c == '\n' {
+                    line += 1;
+                }
                 cursor += c.len_utf8();
             }
             continue;
         }
         if let Some(q) = in_string {
-            if ch == b'\n' {
-                line += 1;
-            }
             if ch == b'\\' && cursor + 1 < bytes.len() {
                 let start = cursor;
                 cursor += 1;
                 let esc = raw[cursor..].chars().next().unwrap();
+                if esc == '\n' {
+                    line += 1;
+                }
                 cursor += esc.len_utf8();
-                out.push_str(&raw[start..cursor]);
+                push_mapped_str(out, &mut bundle.line_map, path, line, &raw[start..cursor]);
                 continue;
             }
             let c = raw[cursor..].chars().next().unwrap();
-            out.push(c);
+            push_mapped_char(out, &mut bundle.line_map, path, line, c);
+            if c == '\n' {
+                line += 1;
+            }
             cursor += c.len_utf8();
             if ch == q {
                 in_string = None;
@@ -921,20 +1336,21 @@ fn expand_css_file(
             continue;
         }
         if ch == b'/' && cursor + 1 < bytes.len() && bytes[cursor + 1] == b'*' {
-            out.push_str("/*");
+            push_mapped_str(out, &mut bundle.line_map, path, line, "/*");
             cursor += 2;
             in_comment = true;
             continue;
         }
         if ch == b'"' || ch == b'\'' {
             in_string = Some(ch);
-            out.push(ch as char);
+            push_mapped_char(out, &mut bundle.line_map, path, line, ch as char);
             cursor += 1;
             continue;
         }
         if ch == b'@'
             && let Some((target, consumed, newlines)) = parse_at_import(&raw[cursor..])
         {
+            let import_line = line;
             line += newlines;
             cursor += consumed;
             let trimmed = target.trim();
@@ -943,14 +1359,14 @@ fn expand_css_file(
                 || trimmed.starts_with("data:")
             {
                 bundle.errors.push(format!(
-                    "{}:{line}: @import CSS eksternal tidak didukung ('{trimmed}')",
+                    "{}:{import_line}: @import CSS eksternal tidak didukung ('{trimmed}')",
                     path.display()
                 ));
                 continue;
             }
             if depth >= MAX_CSS_IMPORT_DEPTH {
                 bundle.errors.push(format!(
-                    "{}:{line}: kedalaman @import CSS melebihi batas maksimal {MAX_CSS_IMPORT_DEPTH} ('{trimmed}')",
+                    "{}:{import_line}: kedalaman @import CSS melebihi batas maksimal {MAX_CSS_IMPORT_DEPTH} ('{trimmed}')",
                     path.display()
                 ));
                 continue;
@@ -969,22 +1385,35 @@ fn expand_css_file(
                     bundle.files.push(target_path.clone());
                 }
                 bundle.errors.push(format!(
-                    "{}:{line}: file @import CSS tidak ditemukan: {}",
+                    "{}:{import_line}: file @import CSS tidak ditemukan: {}",
                     path.display(),
                     target_path.display()
                 ));
                 continue;
             }
-            out.push_str(&format!("\n/* @import {} */\n", target_path.display()));
+            push_mapped_str(
+                out,
+                &mut bundle.line_map,
+                path,
+                import_line,
+                &format!("\n/* @import {} */\n", target_path.display()),
+            );
+            // Reset line map anchor for the very first line of the imported file.
+            if let Some(last) = bundle.line_map.last_mut() {
+                *last = (target_path.clone(), 1);
+            }
             expand_css_file(&target_path, depth + 1, stack, included, bundle, out);
-            out.push('\n');
+            push_mapped_char(out, &mut bundle.line_map, path, line, '\n');
+            if let Some(last) = bundle.line_map.last_mut() {
+                *last = (path.to_path_buf(), line);
+            }
             continue;
         }
-        if ch == b'\n' {
+        let c = raw[cursor..].chars().next().unwrap();
+        push_mapped_char(out, &mut bundle.line_map, path, line, c);
+        if c == '\n' {
             line += 1;
         }
-        let c = raw[cursor..].chars().next().unwrap();
-        out.push(c);
         cursor += c.len_utf8();
     }
 
@@ -1246,6 +1675,8 @@ struct CssWatcherInner {
     entry_path: PathBuf,
     provider: Option<gtk4::CssProvider>,
     last_valid_css: String,
+    line_map: Rc<RefCell<Option<CssLineMap>>>,
+    saw_fatal_error: Rc<Cell<bool>>,
     watched_files: HashSet<PathBuf>,
     watched_dirs: HashSet<PathBuf>,
     monitors: Vec<gio::FileMonitor>,
@@ -1262,11 +1693,13 @@ pub struct CssWatcher {
 
 impl CssWatcher {
     fn reload_and_resync(&self, is_initial: bool) {
-        let (entry_path, provider, on_bg) = {
+        let (entry_path, provider, line_map_rc, fatal_rc, on_bg) = {
             let g = self.inner.borrow();
             (
                 g.entry_path.clone(),
                 g.provider.clone(),
+                Rc::clone(&g.line_map),
+                Rc::clone(&g.saw_fatal_error),
                 Rc::clone(&g.on_bg_surface),
             )
         };
@@ -1285,11 +1718,28 @@ impl CssWatcher {
                 entry_path.display()
             );
         } else {
+            let prev_valid = self.inner.borrow().last_valid_css.clone();
+            let prev_map = line_map_rc.borrow().clone();
+            *line_map_rc.borrow_mut() = Some(bundle.line_map.clone());
+            fatal_rc.set(false);
             if let Some(ref p) = provider {
                 p.load_from_string(&bundle.css);
             }
-            self.inner.borrow_mut().last_valid_css = bundle.css;
-            on_bg(bundle.bg_surface);
+            if !is_initial && fatal_rc.get() && !prev_valid.is_empty() {
+                fatal_rc.set(false);
+                *line_map_rc.borrow_mut() = prev_map;
+                eprintln!(
+                    "shellie: menjaga CSS valid terakhir karena GTK CSS error pada {}",
+                    entry_path.display()
+                );
+                if let Some(ref p) = provider {
+                    p.load_from_string(&prev_valid);
+                }
+            } else {
+                fatal_rc.set(false);
+                self.inner.borrow_mut().last_valid_css = bundle.css;
+                on_bg(bundle.bg_surface);
+            }
         }
 
         // Always keep watching every referenced file (even if currently missing/invalid) so
@@ -1382,13 +1832,22 @@ pub fn load_and_watch(
     on_bg_surface: impl Fn(Option<String>) + 'static,
 ) -> Option<CssWatcher> {
     let provider = gtk4::CssProvider::new();
+    let line_map: Rc<RefCell<Option<CssLineMap>>> = Rc::new(RefCell::new(None));
+    let saw_fatal_error = Rc::new(Cell::new(false));
+    let fallback_label = resolve_style_path()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "<embedded-style.css>".to_owned());
 
-    provider.connect_parsing_error(|_provider, section, err| {
-        eprintln!(
-            "shellie: CSS error at line {}: {}",
-            section.start_location().lines() + 1,
-            err
-        );
+    let lm_err = Rc::clone(&line_map);
+    let fatal_err = Rc::clone(&saw_fatal_error);
+    let label_err = fallback_label.clone();
+    provider.connect_parsing_error(move |_provider, section, err| {
+        let lm = lm_err.borrow();
+        let msg = format_css_parsing_error(lm.as_ref(), &label_err, section, err);
+        eprintln!("shellie: CSS error: {msg}");
+        if is_fatal_gtk_css_error(err) {
+            fatal_err.set(true);
+        }
     });
 
     if let Some(display) = gdk::Display::default() {
@@ -1412,6 +1871,8 @@ pub fn load_and_watch(
             entry_path: path,
             provider: Some(provider),
             last_valid_css: String::new(),
+            line_map,
+            saw_fatal_error,
             watched_files: HashSet::new(),
             watched_dirs: HashSet::new(),
             monitors: Vec::new(),
@@ -1611,6 +2072,8 @@ mod tests {
                 entry_path: style_path.clone(),
                 provider: None,
                 last_valid_css: String::new(),
+                line_map: Rc::new(RefCell::new(None)),
+                saw_fatal_error: Rc::new(Cell::new(false)),
                 watched_files: HashSet::new(),
                 watched_dirs: HashSet::new(),
                 monitors: Vec::new(),
@@ -1660,6 +2123,73 @@ mod tests {
         );
         assert_eq!(seen.borrow().len(), 2, "broken CSS must not emit theme switch");
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn inline_style_table_deduplicates_guards_braces_and_frees_on_release() {
+        let mut table = InlineStyleTable::new();
+        let (cls_a, ch1) = table
+            .acquire("background-color: @bg_elevated;\n  padding: 8px;")
+            .unwrap()
+            .unwrap();
+        assert!(ch1);
+        assert!(cls_a.starts_with("shellie-s-"));
+
+        // Whitespace / trailing semicolon variants deduplicate to the exact same class.
+        let (cls_b, ch2) = table
+            .acquire("  background-color: @bg_elevated; padding: 8px  ")
+            .unwrap()
+            .unwrap();
+        assert!(!ch2);
+        assert_eq!(cls_a, cls_b);
+        assert_eq!(table.len(), 1);
+
+        // Brace injection is rejected cleanly so other widgets remain protected.
+        assert!(table.acquire("color: red; } * { opacity: 0").is_err());
+        assert!(table.acquire("   ;  ").unwrap().is_none());
+
+        let css = table.build_stylesheet();
+        assert!(css.contains(&format!(".{cls_a} {{ background-color: @bg_elevated; padding: 8px; }}")));
+
+        // First release keeps rule alive because refcount is still 1; second removes it (0 leak).
+        assert!(!table.release(&cls_a));
+        assert_eq!(table.len(), 1);
+        assert!(table.release(&cls_b));
+        assert!(table.is_empty());
+
+        // Test RAII global leases release cleanly back to 0.
+        let before = inline_style_count();
+        {
+            let l1 = acquire_inline_style("border-radius: 12px; padding: 6px;").unwrap();
+            let l2 = acquire_inline_style("border-radius: 12px; padding: 6px").unwrap();
+            assert_eq!(l1.class_name(), l2.class_name());
+            assert_eq!(inline_style_count(), before + 1);
+        }
+        assert_eq!(inline_style_count(), before);
+    }
+
+    #[test]
+    fn baseline_reset_and_import_line_map_cover_expected_selectors_and_files() {
+        for sel in ["button", "entry", "listview", "row", "popover"] {
+            assert!(BASELINE_RESET_CSS.contains(sel), "missing reset selector: {sel}");
+        }
+
+        let root = make_temp_dir("linemap");
+        let colors = root.join("colors.css");
+        let style = root.join("style.css");
+        fs::write(&colors, "@define-color bg #111;\n@define-color fg #eee;\n").unwrap();
+        fs::write(&style, "@import url(\"colors.css\");\n.a {\n  color: @fg;\n}\n").unwrap();
+        let bundle = resolve_css_imports(&style);
+        assert!(bundle.errors.is_empty());
+        let a_line_idx = bundle
+            .css
+            .lines()
+            .position(|l| l.contains("color: @fg"))
+            .unwrap();
+        let (mapped_path, mapped_line) = map_css_location(Some(&bundle.line_map), "fallback", a_line_idx + 1);
+        assert!(mapped_path.ends_with("style.css"), "got {mapped_path}");
+        assert_eq!(mapped_line, 3);
         let _ = fs::remove_dir_all(&root);
     }
 }

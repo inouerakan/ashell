@@ -1,0 +1,32 @@
+/* shellie example: sysmon-v2 (v0.7.0)
+ * Tambahkan `@import url("sysmon.css");` ke `~/.config/shellie/style.css`.
+ */
+
+.sysmon-panel {
+  border-radius: 22px;
+}
+
+.sysmon-chart {
+  color: @ink_primary;
+}
+
+.sysmon-stat-tile {
+  background-color: @bg_subtle;
+  border: 1px solid @border_hairline;
+  border-radius: 16px;
+  padding: 10px 12px;
+}
+
+.sysmon-stat-value {
+  font-size: 14px;
+  font-weight: 700;
+  color: @ink_primary;
+  font-feature-settings: "tnum";
+}
+
+.sysmon-stat-sub {
+  font-size: 10px;
+  font-weight: 500;
+  color: @ink_muted;
+  font-feature-settings: "tnum";
+}

@@ -1,0 +1,175 @@
+<!-- shellie-example: v0.7 -->
+<window xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:noNamespaceSchemaLocation="../shellie.xsd"
+        xmlns:class="urn:shellie:class"
+        xmlns:on="urn:shellie:on"
+        name="shellie-weather"
+        output="focused"
+        layer="overlay"
+        anchor="top bottom left"
+        follow-bar="true"
+        bar-gap="8"
+        margin-bottom="8"
+        margin-left="12"
+        exclusive="false"
+        keyboard="exclusive"
+        overlay-group="true"
+        lazy-mount="true"
+        visible="overlay.active == 'weather'"
+        anim-in="bar-auto"
+        anim-out="bar-auto">
+  <state name="hourly_metric" default="'temp'" />
+  <bind key="Escape" action="overlay.close()" />
+
+  <source name="weather"
+          exec="python3 ~/.config/shellie/scripts/weather.py"
+          interval="15m"
+          timeout="5s"
+          format="json"
+          pause-when-hidden="true" />
+
+  <box orientation="vertical" class="panel-surface weather-sidebar" spacing="12" fixed-width="380" vexpand="true">
+    <!-- Header -->
+    <box spacing="8" valign="center" class="panel-header">
+      <box orientation="vertical" spacing="1" hexpand="true">
+        <box spacing="6" valign="center">
+          <label text="{{ source.weather.city | default('Cuaca') }}" class="panel-header-title" halign="start" ellipsize="end" />
+          <label if="source.weather.stale" text="Offline" class="status-pill coral" />
+        </box>
+        <label text="Diperbarui {{ source.weather.updated_at | default('--:--') }}" class="panel-header-sub" halign="start" />
+      </box>
+      <button class="circle-btn" tooltip="Muat ulang cuaca" on:click="source.refresh('weather')">
+        <icon name="view-refresh-symbolic" size="15" />
+      </button>
+      <button class="circle-btn" tooltip="Tutup (Esc)" on:click="overlay.close()">
+        <icon name="window-close-symbolic" size="14" />
+      </button>
+    </box>
+
+    <scroll hpolicy="never" vpolicy="automatic" vexpand="true">
+      <box orientation="vertical" spacing="12">
+        <!-- Hero Cuaca -->
+        <BentoCard accent="sky">
+          <box spacing="14" valign="center">
+            <box class="weather-hero-icon" halign="center" valign="center" hexpand="false" vexpand="false">
+              <icon name="{{ source.weather.icon | default('weather-few-clouds-symbolic') }}" size="32" />
+            </box>
+            <box orientation="vertical" spacing="2" hexpand="true">
+              <label text="{{ source.weather.temp | default(0) }}°" class="weather-hero-temp" halign="start" />
+              <label text="{{ source.weather.condition | default('Memuat...') }}" class="bento-title" halign="start" ellipsize="end" />
+              <label text="Terasa {{ source.weather.feels_like | default(0) }}° · {{ source.weather.high | default(0) }}° / {{ source.weather.low | default(0) }}°"
+                     class="bento-sub"
+                     halign="start"
+                     ellipsize="end" />
+            </box>
+          </box>
+          <box spacing="8" class="weather-hero-stats" homogeneous="true">
+            <box class="weather-stat-chip" spacing="6" valign="center" halign="center">
+              <icon name="weather-windy-symbolic" size="13" />
+              <label text="{{ source.weather.wind | default(0) }} km/j" class="bento-sub" />
+            </box>
+            <box class="weather-stat-chip" spacing="6" valign="center" halign="center">
+              <icon name="weather-fog-symbolic" size="13" />
+              <label text="AQI {{ source.weather.aqi | default(0) }}" class="bento-sub" />
+            </box>
+          </box>
+        </BentoCard>
+
+        <!-- Prakiraan Harian (6 hari) -->
+        <BentoCard title="Prakiraan Harian" subtitle="6 hari">
+          <grid columns="6" col-spacing="4" row-spacing="4" homogeneous="true">
+            <for each="d in source.weather.daily" key="d.date">
+              <box orientation="vertical" spacing="4" class="weather-day-col" halign="center">
+                <label text="{{ d.day }}" class="weather-col-label" halign="center" />
+                <icon name="{{ d.icon }}" size="16" halign="center" />
+                <label text="{{ d.high }}°" class="weather-col-hi" halign="center" />
+                <label text="{{ d.low }}°" class="weather-col-lo" halign="center" />
+              </box>
+            </for>
+          </grid>
+          <linechart class="weather-chart"
+                     series="source.weather.daily_high"
+                     series2="source.weather.daily_low"
+                     smooth="true"
+                     fill="true"
+                     dots="true"
+                     ref-lines="source.weather.daily_ref"
+                     color="@accent_peach"
+                     color2="@accent_sky"
+                     stroke-width="2.0"
+                     height="92"
+                     hexpand="true" />
+        </BentoCard>
+
+        <!-- Prakiraan Per Jam (6 jam) -->
+        <BentoCard title="Prakiraan Per Jam" subtitle="6 jam">
+          <box spacing="6" class="weather-metric-tabs" homogeneous="true">
+            <button class="pill-btn"
+                    class:active="state.hourly_metric == 'temp'"
+                    on:click="state.set('hourly_metric', 'temp')">
+              <label text="Cuaca" />
+            </button>
+            <button class="pill-btn"
+                    class:active="state.hourly_metric == 'aqi'"
+                    on:click="state.set('hourly_metric', 'aqi')">
+              <label text="AQI" />
+            </button>
+            <button class="pill-btn"
+                    class:active="state.hourly_metric == 'wind'"
+                    on:click="state.set('hourly_metric', 'wind')">
+              <label text="Angin" />
+            </button>
+          </box>
+
+          <grid columns="6" col-spacing="4" row-spacing="4" homogeneous="true">
+            <for each="h in source.weather.hourly" key="h.time">
+              <box orientation="vertical" spacing="4" class="weather-hour-col" halign="center">
+                <label text="{{ h.time }}" class="weather-col-label" halign="center" />
+                <icon name="{{ h.icon }}" size="15" halign="center" />
+                <label if="state.hourly_metric == 'temp'" text="{{ h.temp }}°" class="weather-col-hi" halign="center" />
+                <label if="state.hourly_metric == 'aqi'" text="{{ h.aqi }}" class="weather-col-hi" halign="center" />
+                <label if="state.hourly_metric == 'wind'" text="{{ h.wind }}" class="weather-col-hi" halign="center" />
+              </box>
+            </for>
+          </grid>
+
+          <linechart if="state.hourly_metric == 'temp'"
+                     class="weather-chart"
+                     series="source.weather.hourly_temp"
+                     smooth="true"
+                     fill="true"
+                     dots="true"
+                     ref-lines="source.weather.hourly_temp_ref"
+                     color="@accent_butter"
+                     stroke-width="2.2"
+                     height="88"
+                     hexpand="true" />
+          <linechart if="state.hourly_metric == 'aqi'"
+                     class="weather-chart"
+                     series="source.weather.hourly_aqi"
+                     min="0"
+                     smooth="true"
+                     fill="true"
+                     dots="true"
+                     ref-lines="source.weather.hourly_aqi_ref"
+                     color="@accent_sage"
+                     stroke-width="2.2"
+                     height="88"
+                     hexpand="true" />
+          <linechart if="state.hourly_metric == 'wind'"
+                     class="weather-chart"
+                     series="source.weather.hourly_wind"
+                     min="0"
+                     smooth="true"
+                     fill="true"
+                     dots="true"
+                     ref-lines="source.weather.hourly_wind_ref"
+                     color="@accent_sky"
+                     stroke-width="2.2"
+                     height="88"
+                     hexpand="true" />
+        </BentoCard>
+      </box>
+    </scroll>
+  </box>
+</window>
